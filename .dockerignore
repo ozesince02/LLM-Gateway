@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.git/
+.env
+tests/
+docs/
+scripts/
+*.md
+Prism*.pdf
