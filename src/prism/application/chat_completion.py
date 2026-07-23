@@ -1,8 +1,9 @@
 """The chat-completion use case: orchestrates auth-adjacent enforcement
 (allowlist, rate limit, budget), the provider call, cost computation, and
-durable accounting. No FastAPI, no Redis client, no SQLAlchemy session here
-— those live in api/ and infrastructure/, so this class can be unit tested
-with fakes for every port (see tests/unit/test_chat_completion_use_case.py).
+durable accounting. No FastAPI, no Redis client, no SQLAlchemy session, no
+logging here — those live in api/ and infrastructure/, so this class can be
+unit tested with fakes for every port (see
+tests/unit/test_chat_completion_use_case.py).
 
 Milestone 2 scope (docs/roadmap.md): virtual-key allowlist, Redis-backed rate
 limit and budget admission, atomic Postgres usage accounting, and a request
@@ -15,6 +16,13 @@ Fixed check order (docs/architecture.md): allowlist -> rate limit -> budget
 any persistence call, which is what makes ADR-013 ("rejections are observed
 via metrics/logs, never written to Postgres") true by construction rather
 than something every call site has to remember.
+
+Notice there's no try/except around the `AccountingPort` calls below: its
+contract (see `AccountingPort`'s docstring, docs/decisions.md ADR-016) is
+that it never raises — a Postgres hiccup on the accounting write is not a
+reason to throw away a real answer the caller already has, but that safety
+net belongs in the infrastructure adapter that owns the I/O, not sprinkled
+through the use case that doesn't.
 """
 
 from __future__ import annotations
@@ -24,13 +32,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from prism.application.ports import (
-    BudgetPort,
-    ProviderPort,
-    RateLimiterPort,
-    RequestLogPort,
-    UsageRepositoryPort,
-)
+from prism.application.ports import AccountingPort, BudgetPort, ProviderPort, RateLimiterPort
 from prism.domain.cost import compute_cost
 from prism.domain.entities import RequestLogEntry, VirtualKey
 from prism.domain.errors import (
@@ -64,15 +66,13 @@ class ChatCompletionUseCase:
         provider_port: ProviderPort,
         rate_limiter: RateLimiterPort,
         budget: BudgetPort,
-        usage_repository: UsageRepositoryPort,
-        request_log: RequestLogPort,
+        accounting: AccountingPort,
     ):
         self._config = gateway_config
         self._provider_port = provider_port
         self._rate_limiter = rate_limiter
         self._budget = budget
-        self._usage_repository = usage_repository
-        self._request_log = request_log
+        self._accounting = accounting
 
     async def execute(
         self, request: ChatCompletionRequest, virtual_key: VirtualKey
@@ -103,7 +103,10 @@ class ChatCompletionUseCase:
         except UpstreamError:
             # Reached the provider, so this is a completed transaction, not
             # an admission-time rejection (ADR-013) — it gets a log row.
-            await self._request_log.record(
+            # `record_upstream_error` never raises (AccountingPort's
+            # contract), so the original UpstreamError below is always what
+            # the caller sees, regardless of whether the write succeeded.
+            await self._accounting.record_upstream_error(
                 RequestLogEntry(
                     request_id=request_id,
                     virtual_key=virtual_key.virtual_key,
@@ -129,11 +132,12 @@ class ChatCompletionUseCase:
         # Postgres is the durable, atomic source of truth; the Redis fast-path
         # counter is synced immediately after, so the next request's
         # admission check sees this spend (docs/decisions.md ADR-003).
-        await self._usage_repository.record_spend(
-            virtual_key, cost, completion.usage, cache_hit=False
-        )
-        await self._budget.record_spend(virtual_key, cost)
-        await self._request_log.record(
+        # `record_success` never raises (AccountingPort's contract) — the
+        # caller below always gets its result even if this write failed.
+        await self._accounting.record_success(
+            virtual_key,
+            cost,
+            completion.usage,
             RequestLogEntry(
                 request_id=request_id,
                 virtual_key=virtual_key.virtual_key,
@@ -147,8 +151,13 @@ class ChatCompletionUseCase:
                 latency_ms=latency_ms,
                 resolved_provider=provider.name,
                 resolved_model=model,
-            )
+            ),
+            cache_hit=False,
         )
+        # Best-effort Redis fast-path sync — RedisBudgetAdapter already never
+        # raises on its own (docs/decisions.md ADR-003), so this is safe as a
+        # direct call too.
+        await self._budget.record_spend(virtual_key, cost)
 
         return ChatCompletionResult(
             body=completion.raw_body, route=route, cost=cost, cache_status="miss"

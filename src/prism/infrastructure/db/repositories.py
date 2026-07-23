@@ -1,13 +1,23 @@
-"""Postgres implementations of the `UsageRepositoryPort`, `RequestLogPort`,
-and the startup-only virtual-key sync (docs/decisions.md ADR-005): the ORM
-handles the straightforward upsert of seed data and the request-log insert,
-but the usage-accounting increment is hand-rolled parameterized SQL via
-SQLAlchemy Core, deliberately, so the exact atomic statement is visible and
-auditable rather than hidden behind ORM session/flush semantics.
+"""Postgres implementations of `AccountingPort` and the startup-only
+virtual-key sync (docs/decisions.md ADR-005/ADR-016): the ORM handles the
+straightforward upsert of seed data and the request-log insert, but the
+usage-accounting increment is hand-rolled parameterized SQL via SQLAlchemy
+Core, deliberately, so the exact atomic statement is visible and auditable
+rather than hidden behind ORM session/flush semantics.
+
+`record_success` does its usage-aggregate increment and its request-log
+insert in one Postgres session with one commit — a single transaction, not
+two independently-committed writes — so a crash between them can't leave
+spend recorded with no corresponding log row (docs/decisions.md ADR-016).
+Both write methods catch and log their own failures rather than raising: the
+caller already has a real answer (or a real upstream failure) to hand back
+by the time either runs, and a Postgres hiccup on the accounting write isn't
+a reason to throw that answer away.
 """
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -18,6 +28,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from prism.domain.entities import RequestLogEntry, VirtualKey
 from prism.domain.value_objects import Cost, Usage
 from prism.infrastructure.db.models import RequestLogModel, VirtualKeyModel
+from prism.observability.metrics import ACCOUNTING_WRITE_FAILURES_TOTAL
+
+logger = logging.getLogger(__name__)
 
 
 def current_period() -> str:
@@ -91,36 +104,91 @@ _GET_SPEND_SQL = text(
 )
 
 
-class PostgresUsageRepository:
-    """The `UsageRepositoryPort` implementation. `record_spend` is the
-    statement docs/decisions.md ADR-002 promised: one atomic
-    `INSERT ... ON CONFLICT DO UPDATE` round trip, never a read followed by a
-    separate write — two concurrent calls for the same key both land,
-    neither is lost."""
+def _request_log_model(entry: RequestLogEntry) -> RequestLogModel:
+    return RequestLogModel(
+        request_id=entry.request_id,
+        virtual_key=entry.virtual_key,
+        requested_model=entry.requested_model,
+        resolved_provider=entry.resolved_provider,
+        resolved_model=entry.resolved_model,
+        status=entry.status,
+        prompt_tokens=entry.prompt_tokens,
+        completion_tokens=entry.completion_tokens,
+        cost_usd=Decimal(str(entry.cost_usd)),
+        cache=entry.cache,
+        fallback=entry.fallback,
+        route_reason=entry.route_reason,
+        retries=entry.retries,
+        latency_ms=Decimal(str(entry.latency_ms)),
+    )
+
+
+class PostgresAccountingRepository:
+    """The `AccountingPort` implementation. `record_success` is the
+    statement docs/decisions.md ADR-002 promised for the usage increment —
+    a single atomic `INSERT ... ON CONFLICT DO UPDATE` round trip, never a
+    read followed by a separate write — plus the request log insert, both in
+    one session and one commit (ADR-016), so the two writes for one request
+    either both land or neither does.
+
+    Both write methods catch every exception rather than let it propagate
+    (see the module docstring and `AccountingPort`'s own docstring for why):
+    the caller has already produced a real result to hand back, and this
+    class's job is to persist that fact best-effort, not to gate the
+    response on Postgres being reachable at this exact moment."""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self._session_factory = session_factory
 
-    async def record_spend(
-        self, virtual_key: VirtualKey, cost: Cost, usage: Usage, *, cache_hit: bool
+    async def record_success(
+        self,
+        virtual_key: VirtualKey,
+        cost: Cost,
+        usage: Usage,
+        entry: RequestLogEntry,
+        *,
+        cache_hit: bool,
     ) -> None:
-        async with self._session_factory() as session:
-            await session.execute(
-                _RECORD_SPEND_SQL,
-                {
-                    "virtual_key": virtual_key.virtual_key,
-                    "period": current_period(),
-                    # str(float) first, not Decimal(float) directly — avoids
-                    # binding the float's exact binary representation (e.g.
-                    # 0.1 -> 0.1000000000000000055511151231257827021181583404541015625)
-                    # into an exact NUMERIC column.
-                    "spent_usd": Decimal(str(cost.usd)),
-                    "prompt_tokens": usage.prompt_tokens,
-                    "completion_tokens": usage.completion_tokens,
-                    "cache_hits": 1 if cache_hit else 0,
-                },
+        try:
+            async with self._session_factory() as session:
+                await session.execute(
+                    _RECORD_SPEND_SQL,
+                    {
+                        "virtual_key": virtual_key.virtual_key,
+                        "period": current_period(),
+                        # str(float) first, not Decimal(float) directly —
+                        # avoids binding the float's exact binary
+                        # representation (e.g. 0.1 ->
+                        # 0.1000000000000000055511151231257827021181583404541015625)
+                        # into an exact NUMERIC column.
+                        "spent_usd": Decimal(str(cost.usd)),
+                        "prompt_tokens": usage.prompt_tokens,
+                        "completion_tokens": usage.completion_tokens,
+                        "cache_hits": 1 if cache_hit else 0,
+                    },
+                )
+                session.add(_request_log_model(entry))
+                await session.commit()
+        except Exception:
+            logger.exception(
+                "accounting_write_failed path=success request_id=%s virtual_key=%s",
+                entry.request_id,
+                virtual_key.virtual_key,
             )
-            await session.commit()
+            ACCOUNTING_WRITE_FAILURES_TOTAL.labels(path="success").inc()
+
+    async def record_upstream_error(self, entry: RequestLogEntry) -> None:
+        try:
+            async with self._session_factory() as session:
+                session.add(_request_log_model(entry))
+                await session.commit()
+        except Exception:
+            logger.exception(
+                "accounting_write_failed path=upstream_error request_id=%s virtual_key=%s",
+                entry.request_id,
+                entry.virtual_key,
+            )
+            ACCOUNTING_WRITE_FAILURES_TOTAL.labels(path="upstream_error").inc()
 
     async def get_current_spend(self, virtual_key: str, period: str) -> float:
         async with self._session_factory() as session:
@@ -129,33 +197,3 @@ class PostgresUsageRepository:
             )
             row = result.first()
             return float(row[0]) if row else 0.0
-
-
-class PostgresRequestLogRepository:
-    """The `RequestLogPort` implementation — a plain insert, not a hot
-    accounting path, so the ORM is the right tool here (ADR-005)."""
-
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
-        self._session_factory = session_factory
-
-    async def record(self, entry: RequestLogEntry) -> None:
-        async with self._session_factory() as session:
-            session.add(
-                RequestLogModel(
-                    request_id=entry.request_id,
-                    virtual_key=entry.virtual_key,
-                    requested_model=entry.requested_model,
-                    resolved_provider=entry.resolved_provider,
-                    resolved_model=entry.resolved_model,
-                    status=entry.status,
-                    prompt_tokens=entry.prompt_tokens,
-                    completion_tokens=entry.completion_tokens,
-                    cost_usd=Decimal(str(entry.cost_usd)),
-                    cache=entry.cache,
-                    fallback=entry.fallback,
-                    route_reason=entry.route_reason,
-                    retries=entry.retries,
-                    latency_ms=Decimal(str(entry.latency_ms)),
-                )
-            )
-            await session.commit()

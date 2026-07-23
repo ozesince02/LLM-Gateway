@@ -49,3 +49,12 @@ REDIS_UNAVAILABLE_TOTAL = Counter(
     "(docs/decisions.md ADR-012)",
     ["check"],
 )
+
+ACCOUNTING_WRITE_FAILURES_TOTAL = Counter(
+    "prism_accounting_write_failures_total",
+    "Postgres accounting writes (usage + request log) that failed after a "
+    "completed provider call — the caller still gets their response "
+    "(docs/decisions.md ADR-016); this counter is what makes that silent "
+    "degradation actually observable instead of invisible",
+    ["path"],
+)

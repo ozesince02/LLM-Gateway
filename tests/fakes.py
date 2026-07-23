@@ -47,20 +47,23 @@ class FakeBudgetPort:
         self.record_calls.append((virtual_key, cost))
 
 
-class FakeUsageRepositoryPort:
-    def __init__(self):
-        self.record_calls: list[tuple] = []
+class FakeAccountingPort:
+    """Matches the real `AccountingPort` contract: `record_success` and
+    `record_upstream_error` never raise (see docs/decisions.md ADR-016) — if
+    a test wants to prove the use case behaves correctly when Postgres is
+    unreachable, that belongs against `PostgresAccountingRepository` itself
+    (tests/unit/test_accounting_repository.py), not this fake, since the
+    real safety net lives in the infrastructure adapter, not the use case."""
 
-    async def record_spend(self, virtual_key, cost, usage, *, cache_hit) -> None:
-        self.record_calls.append((virtual_key, cost, usage, cache_hit))
+    def __init__(self):
+        self.success_calls: list[tuple] = []
+        self.upstream_error_calls: list = []
+
+    async def record_success(self, virtual_key, cost, usage, entry, *, cache_hit) -> None:
+        self.success_calls.append((virtual_key, cost, usage, entry, cache_hit))
+
+    async def record_upstream_error(self, entry) -> None:
+        self.upstream_error_calls.append(entry)
 
     async def get_current_spend(self, virtual_key: str, period: str) -> float:
         return 0.0
-
-
-class FakeRequestLogPort:
-    def __init__(self):
-        self.entries: list = []
-
-    async def record(self, entry) -> None:
-        self.entries.append(entry)

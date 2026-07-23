@@ -74,31 +74,51 @@ class BudgetPort(Protocol):
         ...
 
 
-class UsageRepositoryPort(Protocol):
-    async def record_spend(
-        self, virtual_key: VirtualKey, cost: Cost, usage: Usage, *, cache_hit: bool
+class AccountingPort(Protocol):
+    """Durable Postgres bookkeeping for one completed request. `record_success`
+    combines what used to be two separately-committed writes (the usage
+    aggregate increment and the request log insert) into one atomic
+    transaction — either both land or neither does (docs/decisions.md
+    ADR-016). Only ever called for completed transactions (`status` in {"ok",
+    "cache_hit", "upstream_error"}) — rejections are never passed here
+    (ADR-013).
+
+    Both write methods must never raise: the caller already has a real
+    answer from the provider (or a real upstream failure to report) by the
+    time either is called, and a Postgres hiccup on the accounting write is
+    not a reason to throw that away. Implementations catch their own
+    failures, log them, and record them to `ACCOUNTING_WRITE_FAILURES_TOTAL`
+    internally (docs/decisions.md ADR-016) — the same "the adapter owns its
+    own I/O failures" pattern `HttpProviderAdapter` and `RedisBudgetAdapter`
+    already use, kept out of `application/` so this layer stays free of
+    logging/metrics I/O (docs/decisions.md ADR-007)."""
+
+    async def record_success(
+        self,
+        virtual_key: VirtualKey,
+        cost: Cost,
+        usage: Usage,
+        entry: RequestLogEntry,
+        *,
+        cache_hit: bool,
     ) -> None:
-        """Durable, atomic increment of the key's current-month usage
-        aggregate in Postgres — the single-round-trip `UPDATE ... SET
-        spent_usd = spent_usd + $1 ... RETURNING spent_usd` pattern
-        documented in docs/decisions.md ADR-002/ADR-005. Never a
-        read-then-write; concurrent calls for the same key must not lose an
-        update."""
+        """Atomically increments the key's current-month usage aggregate
+        (the single-round-trip `INSERT ... ON CONFLICT DO UPDATE SET
+        spent_usd = spent_usd + EXCLUDED.spent_usd ...` pattern from
+        ADR-002/ADR-005) and inserts the request log row, in one Postgres
+        transaction. Never a read-then-write; concurrent calls for the same
+        key must not lose an update."""
+        ...
+
+    async def record_upstream_error(self, entry: RequestLogEntry) -> None:
+        """Inserts the request log row for a completed-but-failed upstream
+        call. No usage increment — no usage was ever returned to bill for."""
         ...
 
     async def get_current_spend(self, virtual_key: str, period: str) -> float:
         """Durable current-month spend for `virtual_key`, read from
         Postgres. Used at startup to warm the Redis fast-path budget counter
-        (docs/decisions.md: Redis Budget Counter Warm-Start ADR) so a
-        gateway restart combined with a cold/flushed Redis can't silently
-        reset a near-exhausted key's fast-path counter to 0."""
-        ...
-
-
-class RequestLogPort(Protocol):
-    async def record(self, entry: RequestLogEntry) -> None:
-        """Writes one completed-transaction row to the Postgres request log.
-        Only ever called for `status` in {"ok", "cache_hit",
-        "upstream_error"} — rejections are never passed here (docs/decisions.md
-        ADR-013)."""
+        (docs/decisions.md ADR-015) so a gateway restart combined with a
+        cold/flushed Redis can't silently reset a near-exhausted key's
+        fast-path counter to 0."""
         ...

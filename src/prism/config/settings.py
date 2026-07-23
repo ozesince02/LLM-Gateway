@@ -28,10 +28,14 @@ class Settings(BaseSettings):
     provider_connect_timeout_s: float = 5.0
     provider_read_timeout_s: float = 30.0
 
-    # Not used until Milestone 2+ (see docs/roadmap.md) — declared now so the
-    # env var surface is stable and docker-compose can wire them up already.
     database_url: str = "postgresql+asyncpg://prism:prism@localhost:5432/prism"
     redis_url: str = "redis://localhost:6379/0"
+
+    # Tuning for the shared Redis circuit breaker (docs/decisions.md
+    # ADR-012): how many consecutive Redis failures open the circuit, and
+    # how long it stays open before letting one recovery probe through.
+    redis_circuit_breaker_failure_threshold: int = 5
+    redis_circuit_breaker_reset_timeout_s: float = 10.0
 
 
 def get_settings() -> Settings:

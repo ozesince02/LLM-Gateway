@@ -23,13 +23,7 @@ from prism.config.logging import setup_logging
 from prism.config.seed_data import load_all
 from prism.config.settings import get_settings
 from prism.domain.value_objects import Usage
-from tests.fakes import (
-    FakeBudgetPort,
-    FakeProviderPort,
-    FakeRateLimiterPort,
-    FakeRequestLogPort,
-    FakeUsageRepositoryPort,
-)
+from tests.fakes import FakeAccountingPort, FakeBudgetPort, FakeProviderPort, FakeRateLimiterPort
 
 # research team: allows fast/smart/auto, $500 budget — a key with enough
 # headroom that ordinary test traffic never trips its (real, but generous)
@@ -97,17 +91,12 @@ def fake_budget() -> FakeBudgetPort:
 
 
 @pytest.fixture
-def fake_usage_repository() -> FakeUsageRepositoryPort:
-    return FakeUsageRepositoryPort()
+def fake_accounting() -> FakeAccountingPort:
+    return FakeAccountingPort()
 
 
 @pytest.fixture
-def fake_request_log() -> FakeRequestLogPort:
-    return FakeRequestLogPort()
-
-
-@pytest.fixture
-def client(fake_provider, fake_rate_limiter, fake_budget, fake_usage_repository, fake_request_log):
+def client(fake_provider, fake_rate_limiter, fake_budget, fake_accounting):
     test_app = create_app(lifespan_fn=_test_lifespan)
     with TestClient(test_app) as test_client:
         gateway_config = test_app.state.gateway_config
@@ -116,8 +105,7 @@ def client(fake_provider, fake_rate_limiter, fake_budget, fake_usage_repository,
             fake_provider,
             fake_rate_limiter,
             fake_budget,
-            fake_usage_repository,
-            fake_request_log,
+            fake_accounting,
         )
         test_app.dependency_overrides[get_use_case] = lambda: fake_use_case
         yield test_client

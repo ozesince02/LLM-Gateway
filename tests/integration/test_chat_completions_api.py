@@ -10,13 +10,7 @@ import pytest
 
 from prism.api.deps import get_use_case
 from prism.application.chat_completion import ChatCompletionUseCase
-from tests.fakes import (
-    FakeBudgetPort,
-    FakeProviderPort,
-    FakeRateLimiterPort,
-    FakeRequestLogPort,
-    FakeUsageRepositoryPort,
-)
+from tests.fakes import FakeAccountingPort, FakeBudgetPort, FakeProviderPort, FakeRateLimiterPort
 
 
 def _body(model="fast", content="hello"):
@@ -158,8 +152,7 @@ def _override_use_case(client, **port_overrides) -> None:
         port_overrides.get("provider", FakeProviderPort()),
         port_overrides.get("rate_limiter", FakeRateLimiterPort()),
         port_overrides.get("budget", FakeBudgetPort()),
-        port_overrides.get("usage_repository", FakeUsageRepositoryPort()),
-        port_overrides.get("request_log", FakeRequestLogPort()),
+        port_overrides.get("accounting", FakeAccountingPort()),
     )
     client.app.dependency_overrides[get_use_case] = lambda: use_case
 
@@ -182,7 +175,7 @@ def test_budget_exceeded_returns_402(client, auth_headers):
     assert resp.json()["error"]["type"] == "budget_exceeded"
 
 
-def test_rejections_are_counted_in_metrics_not_logged_to_request_log(client, fake_request_log):
+def test_rejections_are_counted_in_metrics_not_logged_to_request_log(client, fake_accounting):
     """End-to-end regression test for ADR-013 through the real HTTP layer:
     a 401 must never produce a request_log row, and must show up in
     /metrics instead."""
@@ -192,7 +185,8 @@ def test_rejections_are_counted_in_metrics_not_logged_to_request_log(client, fak
         headers={"Authorization": "Bearer not-a-real-key"},
     )
     assert resp.status_code == 401
-    assert fake_request_log.entries == []
+    assert fake_accounting.success_calls == []
+    assert fake_accounting.upstream_error_calls == []
 
     metrics_resp = client.get("/metrics")
     assert 'prism_rejections_total{reason="auth"}' in metrics_resp.text

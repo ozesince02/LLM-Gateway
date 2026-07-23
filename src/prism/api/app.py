@@ -25,8 +25,7 @@ from prism.infrastructure.cache.rate_limiter import RedisRateLimiterAdapter
 from prism.infrastructure.cache.redis_client import create_redis_client
 from prism.infrastructure.db.engine import create_engine, create_session_factory
 from prism.infrastructure.db.repositories import (
-    PostgresRequestLogRepository,
-    PostgresUsageRepository,
+    PostgresAccountingRepository,
     VirtualKeyRepository,
     current_period,
 )
@@ -66,11 +65,13 @@ async def lifespan(app: FastAPI):
     # One breaker shared by both Redis adapters: they hit the same Redis
     # instance, and "is Redis reachable" is a single fact, not two
     # independently-tracked ones (docs/decisions.md ADR-012).
-    redis_breaker = CircuitBreaker()
+    redis_breaker = CircuitBreaker(
+        failure_threshold=settings.redis_circuit_breaker_failure_threshold,
+        reset_timeout_s=settings.redis_circuit_breaker_reset_timeout_s,
+    )
 
     virtual_key_repo = VirtualKeyRepository(session_factory)
-    usage_repository = PostgresUsageRepository(session_factory)
-    request_log = PostgresRequestLogRepository(session_factory)
+    accounting = PostgresAccountingRepository(session_factory)
     rate_limiter = RedisRateLimiterAdapter(redis_client, redis_breaker)
     budget_port = RedisBudgetAdapter(redis_client, redis_breaker)
 
@@ -82,11 +83,10 @@ async def lifespan(app: FastAPI):
     # current-month spend. Without this, a gateway restart combined with a
     # cold/flushed Redis would silently reset the fast-path counter to 0,
     # letting a near-exhausted key burst past its cap until Postgres and
-    # Redis happened to re-converge (docs/decisions.md: Redis Budget Counter
-    # Warm-Start ADR).
+    # Redis happened to re-converge (docs/decisions.md ADR-015).
     period = current_period()
     for key in virtual_keys.values():
-        spent = await usage_repository.get_current_spend(key.virtual_key, period)
+        spent = await accounting.get_current_spend(key.virtual_key, period)
         if spent:
             await budget_port.set_current_spend(key.virtual_key, spent)
 
@@ -95,8 +95,7 @@ async def lifespan(app: FastAPI):
         HttpProviderAdapter(http_client),
         rate_limiter,
         budget_port,
-        usage_repository,
-        request_log,
+        accounting,
     )
 
     app.state.settings = settings

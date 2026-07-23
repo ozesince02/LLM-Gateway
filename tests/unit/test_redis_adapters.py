@@ -7,6 +7,7 @@ a live Redis.
 
 from __future__ import annotations
 
+import pytest
 import redis
 
 from prism.domain.entities import RateLimit, SemanticCacheConfig, VirtualKey
@@ -24,8 +25,10 @@ class FakeRedis:
     def __init__(self, fail: bool = False):
         self.fail = fail
         self.store: dict[str, str] = {}
+        self.incr_calls = 0
 
     async def incr(self, key: str) -> int:
+        self.incr_calls += 1
         if self.fail:
             raise redis.RedisError("redis down")
         self.store[key] = str(int(self.store.get(key, "0")) + 1)
@@ -120,3 +123,49 @@ async def test_budget_record_spend_is_best_effort_and_does_not_raise_when_redis_
     # Must not raise — Postgres already has the durable write by the time
     # this best-effort Redis sync runs (see ChatCompletionUseCase.execute).
     await adapter.record_spend(_virtual_key(), Cost(usd=0.01))
+
+
+async def test_rate_limiter_comparison_bug_propagates_instead_of_being_treated_as_redis_down():
+    """docs/decisions.md ADR-017: the breaker wraps only the Redis call, not
+    the `count <= requests_per_minute` comparison — so a bug in that
+    comparison (here: a broken VirtualKey with `requests_per_minute=None`)
+    must surface as a normal exception, not get silently absorbed into
+    "Redis must be unreachable, fail open"."""
+    adapter = RedisRateLimiterAdapter(FakeRedis(), CircuitBreaker(failure_threshold=1))
+    broken_key = _virtual_key(rate_limit=RateLimit(requests_per_minute=None))
+
+    with pytest.raises(TypeError):
+        await adapter.admit(broken_key)
+
+
+async def test_rate_limiter_comparison_bug_does_not_corrupt_the_shared_breaker():
+    """The actual risk finding #3 named: the rate limiter and budget checker
+    share one CircuitBreaker instance (docs/decisions.md ADR-012). If a bug
+    unrelated to Redis connectivity tripped that shared breaker, the budget
+    check would start failing closed too, for a reason that has nothing to
+    do with Redis. Proven here by confirming a second, healthy call still
+    reaches Redis for real afterward — not short-circuited by an open
+    breaker."""
+    redis_client = FakeRedis()
+    breaker = CircuitBreaker(failure_threshold=1, reset_timeout_s=1000.0)
+    adapter = RedisRateLimiterAdapter(redis_client, breaker)
+    broken_key = _virtual_key(rate_limit=RateLimit(requests_per_minute=None))
+
+    with pytest.raises(TypeError):
+        await adapter.admit(broken_key)
+
+    healthy_key = _virtual_key(virtual_key="healthy-key")
+    assert await adapter.admit(healthy_key) is True
+    # Both the broken call and this healthy call actually reached Redis
+    # (incr_calls == 2, not just 1) — if the comparison bug had wrongly
+    # tripped the shared breaker, this second call would have short-circuited
+    # before ever touching Redis, and incr_calls would have stayed at 1.
+    assert redis_client.incr_calls == 2
+
+
+async def test_budget_comparison_bug_propagates_instead_of_being_treated_as_redis_down():
+    adapter = RedisBudgetAdapter(FakeRedis(), CircuitBreaker(failure_threshold=1))
+    broken_key = _virtual_key(monthly_budget_usd="not-a-number")
+
+    with pytest.raises(TypeError):
+        await adapter.has_budget_remaining(broken_key)
