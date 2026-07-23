@@ -1,53 +1,124 @@
+"""Integration tests exercise the real FastAPI app — real routers, real
+middleware, real error handlers, real config loaded from data/*.json — but
+with a *test* lifespan (`_test_lifespan` below) instead of the production one
+from `prism.api.app.lifespan`: no Postgres, no Redis, no Docker required to
+run `pytest` (see docs/decisions.md: Test Strategy decision). Every port the
+use case depends on is a fake from tests/fakes.py, wired in exactly like
+`fake_provider` already was in Milestone 1 — Milestone 2 just adds four more.
+"""
+
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from prism.api.app import app
+from prism.api.app import create_app
 from prism.api.deps import get_use_case
 from prism.application.chat_completion import ChatCompletionUseCase
 from prism.application.ports import ProviderCompletion
+from prism.config.logging import setup_logging
+from prism.config.seed_data import load_all
+from prism.config.settings import get_settings
 from prism.domain.value_objects import Usage
+from tests.fakes import (
+    FakeBudgetPort,
+    FakeProviderPort,
+    FakeRateLimiterPort,
+    FakeRequestLogPort,
+    FakeUsageRepositoryPort,
+)
+
+# research team: allows fast/smart/auto, $500 budget — a key with enough
+# headroom that ordinary test traffic never trips its (real, but generous)
+# allowlist or budget on its own. data/seed_keys.json.
+VALID_KEY = "prism-sk-research-4d5e6f"
 
 
-class FakeProviderPort:
-    """Stands in for a real upstream in integration tests: no mock-provider
-    process needs to be running for these tests to pass."""
+@asynccontextmanager
+async def _test_lifespan(app: FastAPI):
+    """Loads the real seed data (plain JSON reads, no I/O dependency risk)
+    but skips every Postgres/Redis-touching startup step from the production
+    lifespan — `app.state.use_case` is left for each test to set via
+    `dependency_overrides`."""
+    settings = get_settings()
+    setup_logging(settings.log_level)
+    gateway_config, virtual_keys = load_all(
+        model_pricing_path=settings.model_pricing_path,
+        seed_keys_path=settings.seed_keys_path,
+        gateway_config_path=settings.gateway_config_path,
+    )
+    app.state.settings = settings
+    app.state.gateway_config = gateway_config
+    app.state.virtual_keys = virtual_keys
+    yield
 
-    def __init__(self):
-        self.calls: list[dict] = []
 
-    async def complete(self, *, provider, model, messages):
-        self.calls.append({"provider": provider, "model": model, "messages": messages})
-        return ProviderCompletion(
-            raw_body={
-                "id": "chatcmpl-fake0001",
-                "object": "chat.completion",
-                "created": 0,
-                "model": model,
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": "hello from fake provider"},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
-            },
-            usage=Usage(prompt_tokens=5, completion_tokens=3, total_tokens=8),
-        )
+def _default_completion() -> ProviderCompletion:
+    return ProviderCompletion(
+        raw_body={
+            "id": "chatcmpl-fake0001",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "alpha-small",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "hello from fake provider"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
+        },
+        usage=Usage(prompt_tokens=5, completion_tokens=3, total_tokens=8),
+    )
+
+
+@pytest.fixture
+def auth_headers() -> dict[str, str]:
+    return {"Authorization": f"Bearer {VALID_KEY}"}
 
 
 @pytest.fixture
 def fake_provider() -> FakeProviderPort:
-    return FakeProviderPort()
+    return FakeProviderPort(response=_default_completion())
 
 
 @pytest.fixture
-def client(fake_provider: FakeProviderPort):
-    with TestClient(app) as test_client:
-        gateway_config = app.state.gateway_config
-        fake_use_case = ChatCompletionUseCase(gateway_config, fake_provider)
-        app.dependency_overrides[get_use_case] = lambda: fake_use_case
+def fake_rate_limiter() -> FakeRateLimiterPort:
+    return FakeRateLimiterPort()
+
+
+@pytest.fixture
+def fake_budget() -> FakeBudgetPort:
+    return FakeBudgetPort()
+
+
+@pytest.fixture
+def fake_usage_repository() -> FakeUsageRepositoryPort:
+    return FakeUsageRepositoryPort()
+
+
+@pytest.fixture
+def fake_request_log() -> FakeRequestLogPort:
+    return FakeRequestLogPort()
+
+
+@pytest.fixture
+def client(fake_provider, fake_rate_limiter, fake_budget, fake_usage_repository, fake_request_log):
+    test_app = create_app(lifespan_fn=_test_lifespan)
+    with TestClient(test_app) as test_client:
+        gateway_config = test_app.state.gateway_config
+        fake_use_case = ChatCompletionUseCase(
+            gateway_config,
+            fake_provider,
+            fake_rate_limiter,
+            fake_budget,
+            fake_usage_repository,
+            fake_request_log,
+        )
+        test_app.dependency_overrides[get_use_case] = lambda: fake_use_case
         yield test_client
-        app.dependency_overrides.clear()
+        test_app.dependency_overrides.clear()

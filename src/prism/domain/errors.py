@@ -43,3 +43,46 @@ class StreamingNotSupportedError(PrismError):
         super().__init__(
             "Streaming is not yet supported by this gateway (see docs/roadmap.md Milestone 3)."
         )
+
+
+class AuthenticationError(PrismError):
+    """The caller's virtual key is missing, unrecognized, or disabled. Never
+    distinguishes "unknown key" from "disabled key" in the response body —
+    that distinction is an enumeration oracle, not useful to a legitimate
+    caller."""
+
+    def __init__(self, message: str = "Invalid or missing virtual key."):
+        super().__init__(message)
+
+
+class ModelNotAllowedError(PrismError):
+    """The caller's virtual key does not have `model` on its allowlist.
+    Raised *before* alias resolution is attempted (docs/architecture.md's
+    fixed check order) — a disallowed, nonexistent alias is rejected the same
+    way as a disallowed, real one, so this response never confirms which
+    aliases exist system-wide to a caller not entitled to use them."""
+
+    def __init__(self, model: str):
+        self.model = model
+        super().__init__(f"Model {model!r} is not on this key's allowlist.")
+
+
+class RateLimitExceededError(PrismError):
+    """The virtual key exceeded its requests-per-minute limit (fixed-window
+    count in Redis — see docs/decisions.md ADR-003/ADR-012)."""
+
+    def __init__(self, virtual_key: str):
+        self.virtual_key = virtual_key
+        super().__init__(f"Rate limit exceeded for key {virtual_key!r}.")
+
+
+class BudgetExceededError(PrismError):
+    """The virtual key's monthly budget is exhausted (Redis fast-path check,
+    Postgres durable truth — docs/decisions.md ADR-002/ADR-003)."""
+
+    def __init__(self, virtual_key: str, monthly_budget_usd: float):
+        self.virtual_key = virtual_key
+        self.monthly_budget_usd = monthly_budget_usd
+        super().__init__(
+            f"Monthly budget of ${monthly_budget_usd:.2f} exhausted for key {virtual_key!r}."
+        )

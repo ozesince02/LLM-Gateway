@@ -1,11 +1,22 @@
 """Integration tests against the real FastAPI app (real config loaded from
-data/*.json via the real lifespan), with only the provider network call
-faked (see conftest.FakeProviderPort) — verifies the full request path:
-routing, header contract, error mapping."""
+data/*.json via the test lifespan, see conftest.py), with fakes for the
+provider and every Milestone-2 port — verifies the full request path:
+auth, allowlist, rate limit, budget, routing, header contract, error
+mapping."""
 
 from __future__ import annotations
 
 import pytest
+
+from prism.api.deps import get_use_case
+from prism.application.chat_completion import ChatCompletionUseCase
+from tests.fakes import (
+    FakeBudgetPort,
+    FakeProviderPort,
+    FakeRateLimiterPort,
+    FakeRequestLogPort,
+    FakeUsageRepositoryPort,
+)
 
 
 def _body(model="fast", content="hello"):
@@ -18,8 +29,8 @@ def test_health_endpoint(client):
     assert resp.json() == {"status": "ok"}
 
 
-def test_chat_completion_header_contract(client, fake_provider):
-    resp = client.post("/v1/chat/completions", json=_body())
+def test_chat_completion_header_contract(client, fake_provider, auth_headers):
+    resp = client.post("/v1/chat/completions", json=_body(), headers=auth_headers)
 
     assert resp.status_code == 200
     assert resp.headers["x-prism-provider"] == "alpha/alpha-small"
@@ -35,42 +46,153 @@ def test_chat_completion_header_contract(client, fake_provider):
     assert fake_provider.calls[0]["model"] == "alpha-small"
 
 
-def test_chat_completion_smart_alias_routes_to_large_model(client, fake_provider):
-    resp = client.post("/v1/chat/completions", json=_body(model="smart"))
+def test_chat_completion_smart_alias_routes_to_large_model(client, fake_provider, auth_headers):
+    resp = client.post("/v1/chat/completions", json=_body(model="smart"), headers=auth_headers)
 
     assert resp.status_code == 200
     assert resp.headers["x-prism-provider"] == "alpha/alpha-large"
     assert fake_provider.calls[0]["model"] == "alpha-large"
 
 
-def test_unknown_model_returns_404_with_error_body(client):
-    resp = client.post("/v1/chat/completions", json=_body(model="no-such-model-xyz"))
+def test_unresolvable_but_allowed_model_returns_404_not_403(client, auth_headers):
+    # "auto" is on the research key's allowlist (data/seed_keys.json), so the
+    # allowlist check passes — but it isn't a resolvable alias in
+    # gateway_config yet (Milestone 4), so this reaches resolve_alias's 404,
+    # not the allowlist's 403. Confirms the two checks are independent and
+    # ordered correctly (docs/architecture.md), using real seed data rather
+    # than a string no key would ever allow.
+    resp = client.post("/v1/chat/completions", json=_body(model="auto"), headers=auth_headers)
 
     assert resp.status_code == 404
     error = resp.json()["error"]
     assert error["type"] == "not_found_error"
-    assert "no-such-model-xyz" in error["message"]
+    assert "auto" in error["message"]
 
 
-def test_streaming_request_returns_400_invalid_request(client):
+def test_unknown_model_not_on_any_allowlist_returns_403_not_404(client, auth_headers):
+    # A string on no key's allowlist and not a configured alias either — the
+    # allowlist check (which runs first) rejects it before resolve_alias
+    # ever gets a chance to, so this is 403, not 404. This is the actual,
+    # deliberate behavior: rejecting "not allowed" before "not found" avoids
+    # confirming which aliases exist system-wide to an unauthorized caller.
+    resp = client.post(
+        "/v1/chat/completions", json=_body(model="no-such-model-xyz"), headers=auth_headers
+    )
+
+    assert resp.status_code == 403
+    assert resp.json()["error"]["type"] == "model_not_allowed"
+
+
+def test_streaming_request_returns_400_invalid_request(client, auth_headers):
     body = _body()
     body["stream"] = True
 
-    resp = client.post("/v1/chat/completions", json=body)
+    resp = client.post("/v1/chat/completions", json=body, headers=auth_headers)
 
     assert resp.status_code == 400
     assert resp.json()["error"]["type"] == "invalid_request_error"
 
 
-def test_missing_messages_returns_400_invalid_request(client):
-    resp = client.post("/v1/chat/completions", json={"model": "fast", "messages": []})
+def test_missing_messages_returns_400_invalid_request(client, auth_headers):
+    resp = client.post(
+        "/v1/chat/completions", json={"model": "fast", "messages": []}, headers=auth_headers
+    )
 
     assert resp.status_code == 400
     assert resp.json()["error"]["type"] == "invalid_request_error"
 
 
-def test_response_never_leaks_provider_api_key(client):
-    resp = client.post("/v1/chat/completions", json=_body())
+def test_response_never_leaks_provider_api_key(client, auth_headers):
+    resp = client.post("/v1/chat/completions", json=_body(), headers=auth_headers)
 
     assert "k1" not in resp.text
     assert "mock-key-alpha" not in resp.text
+
+
+def test_missing_authorization_header_returns_401(client):
+    resp = client.post("/v1/chat/completions", json=_body())
+
+    assert resp.status_code == 401
+    assert resp.json()["error"]["type"] == "authentication_error"
+
+
+def test_unknown_virtual_key_returns_401(client):
+    resp = client.post(
+        "/v1/chat/completions",
+        json=_body(),
+        headers={"Authorization": "Bearer definitely-not-a-real-key"},
+    )
+
+    assert resp.status_code == 401
+    assert resp.json()["error"]["type"] == "authentication_error"
+
+
+def test_malformed_authorization_header_returns_401(client):
+    resp = client.post(
+        "/v1/chat/completions", json=_body(), headers={"Authorization": "NotBearer xyz"}
+    )
+
+    assert resp.status_code == 401
+
+
+def test_model_not_on_allowlist_returns_403(client):
+    # search team's allowlist is ("fast",) only — data/seed_keys.json.
+    resp = client.post(
+        "/v1/chat/completions",
+        json=_body(model="smart"),
+        headers={"Authorization": "Bearer prism-sk-search-1a2b3c"},
+    )
+
+    assert resp.status_code == 403
+    assert resp.json()["error"]["type"] == "model_not_allowed"
+
+
+def _override_use_case(client, **port_overrides) -> None:
+    """Rebuilds the client's use case with one port swapped, via the same
+    dependency_overrides seam conftest.py's `client` fixture already sets
+    up — lets a single test force a specific rejection without a dedicated
+    fixture for every combination."""
+    gateway_config = client.app.state.gateway_config
+    use_case = ChatCompletionUseCase(
+        gateway_config,
+        port_overrides.get("provider", FakeProviderPort()),
+        port_overrides.get("rate_limiter", FakeRateLimiterPort()),
+        port_overrides.get("budget", FakeBudgetPort()),
+        port_overrides.get("usage_repository", FakeUsageRepositoryPort()),
+        port_overrides.get("request_log", FakeRequestLogPort()),
+    )
+    client.app.dependency_overrides[get_use_case] = lambda: use_case
+
+
+def test_rate_limit_exceeded_returns_429(client, auth_headers):
+    _override_use_case(client, rate_limiter=FakeRateLimiterPort(admit=False))
+
+    resp = client.post("/v1/chat/completions", json=_body(), headers=auth_headers)
+
+    assert resp.status_code == 429
+    assert resp.json()["error"]["type"] == "rate_limit_exceeded"
+
+
+def test_budget_exceeded_returns_402(client, auth_headers):
+    _override_use_case(client, budget=FakeBudgetPort(has_budget=False))
+
+    resp = client.post("/v1/chat/completions", json=_body(), headers=auth_headers)
+
+    assert resp.status_code == 402
+    assert resp.json()["error"]["type"] == "budget_exceeded"
+
+
+def test_rejections_are_counted_in_metrics_not_logged_to_request_log(client, fake_request_log):
+    """End-to-end regression test for ADR-013 through the real HTTP layer:
+    a 401 must never produce a request_log row, and must show up in
+    /metrics instead."""
+    resp = client.post(
+        "/v1/chat/completions",
+        json=_body(),
+        headers={"Authorization": "Bearer not-a-real-key"},
+    )
+    assert resp.status_code == 401
+    assert fake_request_log.entries == []
+
+    metrics_resp = client.get("/metrics")
+    assert 'prism_rejections_total{reason="auth"}' in metrics_resp.text

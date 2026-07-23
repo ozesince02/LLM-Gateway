@@ -33,3 +33,19 @@ UPSTREAM_ERRORS_TOTAL = Counter(
     "Upstream provider call failures",
     ["provider"],
 )
+
+REJECTIONS_TOTAL = Counter(
+    "prism_rejections_total",
+    "Requests rejected at the edge before reaching routing/cache/provider — "
+    "observed here and in structured logs, deliberately not written to "
+    "Postgres (docs/decisions.md ADR-013)",
+    ["reason"],
+)
+
+REDIS_UNAVAILABLE_TOTAL = Counter(
+    "prism_redis_unavailable_total",
+    "Redis-backed checks that fell back to their fail-open/fail-closed "
+    "policy because the circuit breaker was open or Redis errored "
+    "(docs/decisions.md ADR-012)",
+    ["check"],
+)

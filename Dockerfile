@@ -8,7 +8,9 @@ COPY --from=ghcr.io/astral-sh/uv:0.11.31 /uv /uvx /usr/local/bin/
 WORKDIR /app
 
 # Copy dependency manifests first so this layer is cached across source
-# code changes that don't touch dependencies.
+# code changes that don't touch dependencies. alembic ships as a main
+# dependency (not --group dev) because docker-entrypoint.sh runs it in this
+# same runtime image.
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 
@@ -22,6 +24,10 @@ WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/src /app/src
 COPY data ./data
+COPY alembic ./alembic
+COPY alembic.ini ./
+COPY docker-entrypoint.sh ./
+RUN chmod +x docker-entrypoint.sh
 
 ENV PATH="/app/.venv/bin:${PATH}"
 USER prism
@@ -30,4 +36,4 @@ EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=5 \
     CMD python -c "import urllib.request as u; u.urlopen('http://localhost:8080/health', timeout=2)" || exit 1
 
-CMD ["uvicorn", "prism.api.app:app", "--host", "0.0.0.0", "--port", "8080"]
+ENTRYPOINT ["./docker-entrypoint.sh"]

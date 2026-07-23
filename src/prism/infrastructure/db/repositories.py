@@ -1,0 +1,161 @@
+"""Postgres implementations of the `UsageRepositoryPort`, `RequestLogPort`,
+and the startup-only virtual-key sync (docs/decisions.md ADR-005): the ORM
+handles the straightforward upsert of seed data and the request-log insert,
+but the usage-accounting increment is hand-rolled parameterized SQL via
+SQLAlchemy Core, deliberately, so the exact atomic statement is visible and
+auditable rather than hidden behind ORM session/flush semantics.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from sqlalchemy import text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from prism.domain.entities import RequestLogEntry, VirtualKey
+from prism.domain.value_objects import Cost, Usage
+from prism.infrastructure.db.models import RequestLogModel, VirtualKeyModel
+
+
+def current_period() -> str:
+    """Calendar-month budget period, e.g. "2026-07". A new month is simply a
+    new (virtual_key, period) row — "reset-on-read" per
+    PRISM_PROBLEM_STATEMENT.md §Acceptable Simplifications, no cron/reset job
+    required."""
+    return datetime.now(UTC).strftime("%Y-%m")
+
+
+class VirtualKeyRepository:
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
+        self._session_factory = session_factory
+
+    async def upsert_all(self, virtual_keys: dict[str, VirtualKey]) -> None:
+        """Idempotent sync of seed_keys.json into Postgres at startup.
+        seed_keys.json remains the source of truth; this table is a synced
+        projection so usage_records/request_log get real foreign keys."""
+        if not virtual_keys:
+            return
+        async with self._session_factory() as session:
+            for key in virtual_keys.values():
+                insert_stmt = pg_insert(VirtualKeyModel).values(
+                    virtual_key=key.virtual_key,
+                    team=key.team,
+                    monthly_budget_usd=Decimal(str(key.monthly_budget_usd)),
+                    rate_limit_rpm=key.rate_limit.requests_per_minute,
+                    model_allowlist=list(key.model_allowlist),
+                    cache_enabled=key.semantic_cache.enabled,
+                    cache_threshold=(
+                        Decimal(str(key.semantic_cache.similarity_threshold))
+                        if key.semantic_cache.similarity_threshold is not None
+                        else None
+                    ),
+                    status=key.status,
+                )
+                upsert_stmt = insert_stmt.on_conflict_do_update(
+                    index_elements=[VirtualKeyModel.virtual_key],
+                    set_={
+                        "team": insert_stmt.excluded.team,
+                        "monthly_budget_usd": insert_stmt.excluded.monthly_budget_usd,
+                        "rate_limit_rpm": insert_stmt.excluded.rate_limit_rpm,
+                        "model_allowlist": insert_stmt.excluded.model_allowlist,
+                        "cache_enabled": insert_stmt.excluded.cache_enabled,
+                        "cache_threshold": insert_stmt.excluded.cache_threshold,
+                        "status": insert_stmt.excluded.status,
+                    },
+                )
+                await session.execute(upsert_stmt)
+            await session.commit()
+
+
+_RECORD_SPEND_SQL = text(
+    """
+    INSERT INTO usage_records
+        (virtual_key, period, spent_usd, requests, prompt_tokens, completion_tokens, cache_hits)
+    VALUES
+        (:virtual_key, :period, :spent_usd, 1, :prompt_tokens, :completion_tokens, :cache_hits)
+    ON CONFLICT (virtual_key, period) DO UPDATE SET
+        spent_usd = usage_records.spent_usd + EXCLUDED.spent_usd,
+        requests = usage_records.requests + 1,
+        prompt_tokens = usage_records.prompt_tokens + EXCLUDED.prompt_tokens,
+        completion_tokens = usage_records.completion_tokens + EXCLUDED.completion_tokens,
+        cache_hits = usage_records.cache_hits + EXCLUDED.cache_hits
+    RETURNING spent_usd
+    """
+)
+
+_GET_SPEND_SQL = text(
+    "SELECT spent_usd FROM usage_records WHERE virtual_key = :virtual_key AND period = :period"
+)
+
+
+class PostgresUsageRepository:
+    """The `UsageRepositoryPort` implementation. `record_spend` is the
+    statement docs/decisions.md ADR-002 promised: one atomic
+    `INSERT ... ON CONFLICT DO UPDATE` round trip, never a read followed by a
+    separate write — two concurrent calls for the same key both land,
+    neither is lost."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
+        self._session_factory = session_factory
+
+    async def record_spend(
+        self, virtual_key: VirtualKey, cost: Cost, usage: Usage, *, cache_hit: bool
+    ) -> None:
+        async with self._session_factory() as session:
+            await session.execute(
+                _RECORD_SPEND_SQL,
+                {
+                    "virtual_key": virtual_key.virtual_key,
+                    "period": current_period(),
+                    # str(float) first, not Decimal(float) directly — avoids
+                    # binding the float's exact binary representation (e.g.
+                    # 0.1 -> 0.1000000000000000055511151231257827021181583404541015625)
+                    # into an exact NUMERIC column.
+                    "spent_usd": Decimal(str(cost.usd)),
+                    "prompt_tokens": usage.prompt_tokens,
+                    "completion_tokens": usage.completion_tokens,
+                    "cache_hits": 1 if cache_hit else 0,
+                },
+            )
+            await session.commit()
+
+    async def get_current_spend(self, virtual_key: str, period: str) -> float:
+        async with self._session_factory() as session:
+            result = await session.execute(
+                _GET_SPEND_SQL, {"virtual_key": virtual_key, "period": period}
+            )
+            row = result.first()
+            return float(row[0]) if row else 0.0
+
+
+class PostgresRequestLogRepository:
+    """The `RequestLogPort` implementation — a plain insert, not a hot
+    accounting path, so the ORM is the right tool here (ADR-005)."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
+        self._session_factory = session_factory
+
+    async def record(self, entry: RequestLogEntry) -> None:
+        async with self._session_factory() as session:
+            session.add(
+                RequestLogModel(
+                    request_id=entry.request_id,
+                    virtual_key=entry.virtual_key,
+                    requested_model=entry.requested_model,
+                    resolved_provider=entry.resolved_provider,
+                    resolved_model=entry.resolved_model,
+                    status=entry.status,
+                    prompt_tokens=entry.prompt_tokens,
+                    completion_tokens=entry.completion_tokens,
+                    cost_usd=Decimal(str(entry.cost_usd)),
+                    cache=entry.cache,
+                    fallback=entry.fallback,
+                    route_reason=entry.route_reason,
+                    retries=entry.retries,
+                    latency_ms=Decimal(str(entry.latency_ms)),
+                )
+            )
+            await session.commit()

@@ -85,3 +85,43 @@ class VirtualKey:
 
     def allows_model(self, alias: str) -> bool:
         return alias in self.model_allowlist
+
+
+@dataclass(frozen=True, slots=True)
+class RequestLogEntry:
+    """One row in the Postgres request log — completed transactions only
+    (`status` in {"ok", "cache_hit", "upstream_error"}). Rejections
+    (auth/allowlist/rate-limit/budget) are deliberately never turned into one
+    of these — see docs/decisions.md ADR-013 for why a per-rejection database
+    write is a resource-exhaustion vector, not just log noise."""
+
+    request_id: str
+    virtual_key: str
+    requested_model: str
+    status: str
+    prompt_tokens: int
+    completion_tokens: int
+    cost_usd: float
+    cache: str  # "hit" | "miss"
+    fallback: bool
+    latency_ms: float
+    resolved_provider: str | None = None
+    resolved_model: str | None = None
+    route_reason: str | None = None
+    retries: int = 0
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+@dataclass(frozen=True, slots=True)
+class UsageRecord:
+    """Spend/token aggregate for one virtual key over one calendar-month
+    period (e.g. "2026-07"). The row this milestone's atomic increment
+    (docs/decisions.md ADR-002/ADR-005) writes to and reads from."""
+
+    virtual_key: str
+    period: str
+    spent_usd: float
+    requests: int
+    prompt_tokens: int
+    completion_tokens: int
+    cache_hits: int
