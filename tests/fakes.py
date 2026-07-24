@@ -7,20 +7,63 @@ FastAPI app agree on what "rejected" looks like.
 
 from __future__ import annotations
 
-from prism.application.ports import ProviderCompletion
+from prism.application.ports import ProviderCompletion, ProviderStreamChunk
 
 
 class FakeProviderPort:
-    def __init__(self, response: ProviderCompletion | None = None, error: Exception | None = None):
+    """`response`/`error` cover the original single-outcome Milestone 1/2
+    tests. `responses` and `stream_outcomes` are Milestone 3's scripted mode
+    for exercising `ChatCompletionUseCase`'s retry/failover chain: each is a
+    list consumed one entry per call (the last entry repeats if a test's code
+    path calls more times than scripted, so an unexpectedly-long retry loop
+    fails loudly on an assertion rather than an IndexError).
+
+    `stream_outcomes` entries are themselves lists mixing
+    `ProviderStreamChunk`s and `Exception` instances, consumed in order by
+    `stream_complete`: an `Exception` encountered before any chunk simulates
+    a pre-commit failure (retryable per its own `retryable` attribute); one
+    after some chunks simulates a mid-stream failure.
+    """
+
+    def __init__(
+        self,
+        response: ProviderCompletion | None = None,
+        error: Exception | None = None,
+        responses: list[ProviderCompletion | Exception] | None = None,
+        stream_outcomes: list[list[ProviderStreamChunk | Exception]] | None = None,
+    ):
         self._response = response
         self._error = error
+        self._responses = responses
+        self._stream_outcomes = stream_outcomes
+        self._call_index = 0
+        self._stream_call_index = 0
         self.calls: list[dict] = []
+        self.stream_calls: list[dict] = []
 
     async def complete(self, *, provider, model, messages):
         self.calls.append({"provider": provider, "model": model, "messages": messages})
+        if self._responses is not None:
+            index = min(self._call_index, len(self._responses) - 1)
+            self._call_index += 1
+            outcome = self._responses[index]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
         if self._error:
             raise self._error
         return self._response
+
+    async def stream_complete(self, *, provider, model, messages):
+        self.stream_calls.append({"provider": provider, "model": model, "messages": messages})
+        if self._stream_outcomes is None:
+            return
+        index = min(self._stream_call_index, len(self._stream_outcomes) - 1)
+        self._stream_call_index += 1
+        for item in self._stream_outcomes[index]:
+            if isinstance(item, Exception):
+                raise item
+            yield item
 
 
 class FakeRateLimiterPort:

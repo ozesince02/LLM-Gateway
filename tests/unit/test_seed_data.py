@@ -5,6 +5,7 @@ provided scripts reference them by literal value
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,49 @@ def test_load_gateway_config_preserves_alias_names_and_providers():
     assert config.auto_route is not None
     assert config.auto_route.simple_tier == "fast"
     assert config.auto_route.complex_tier == "smart"
+
+
+def test_load_gateway_config_parses_the_real_retry_block():
+    config = load_gateway_config(DATA_DIR / "gateway_config.sample.json")
+
+    assert config.retry_policy.max_attempts == 3
+    assert config.retry_policy.initial_backoff_ms == 200
+    assert config.retry_policy.backoff_multiplier == 2
+
+
+def test_load_gateway_config_defaults_retry_policy_when_block_absent(tmp_path):
+    config_file = tmp_path / "gateway_config.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "providers": [{"name": "alpha", "base_url": "http://a/v1", "api_key": "k"}],
+                "model_aliases": {"fast": {"primary": "alpha-small"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    config = load_gateway_config(config_file)
+
+    assert config.retry_policy.max_attempts == 3
+    assert config.retry_policy.initial_backoff_ms == 200
+
+
+def test_load_gateway_config_malformed_retry_block_raises_config_error(tmp_path):
+    config_file = tmp_path / "gateway_config.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "providers": [{"name": "alpha", "base_url": "http://a/v1", "api_key": "k"}],
+                "model_aliases": {"fast": {"primary": "alpha-small"}},
+                "retry": {"max_attempts": 0, "initial_backoff_ms": 200, "backoff_multiplier": 2},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError):
+        load_gateway_config(config_file)
 
 
 def test_load_all_cross_validates_aliases_against_providers_and_prices():

@@ -18,6 +18,7 @@ from prism.domain.entities import (
     ModelPrice,
     Provider,
     RateLimit,
+    RetryPolicy,
     SemanticCacheConfig,
     VirtualKey,
 )
@@ -32,8 +33,13 @@ from prism.domain.gateway_config import GatewayConfig
 from prism.domain.value_objects import Usage
 from tests.fakes import FakeAccountingPort, FakeBudgetPort, FakeProviderPort, FakeRateLimiterPort
 
+# Zero backoff so retry tests don't spend real wall-clock time — attempt
+# counts/ordering are what's under test here, not the actual sleep duration
+# (that's covered by RetryPolicy.backoff_seconds's own unit test).
+_FAST_RETRY_POLICY = RetryPolicy(max_attempts=3, initial_backoff_ms=0, backoff_multiplier=1)
 
-def _gateway_config() -> GatewayConfig:
+
+def _gateway_config(retry_policy: RetryPolicy = _FAST_RETRY_POLICY) -> GatewayConfig:
     return GatewayConfig(
         providers={
             "alpha": Provider(name="alpha", base_url="http://alpha/v1", api_key="k1"),
@@ -46,7 +52,10 @@ def _gateway_config() -> GatewayConfig:
         model_prices={
             "alpha-small": ModelPrice(model="alpha-small", input_per_1m=0.15, output_per_1m=0.60),
             "alpha-large": ModelPrice(model="alpha-large", input_per_1m=3.00, output_per_1m=15.00),
+            "beta-small": ModelPrice(model="beta-small", input_per_1m=0.10, output_per_1m=0.40),
+            "beta-large": ModelPrice(model="beta-large", input_per_1m=2.50, output_per_1m=10.00),
         },
+        retry_policy=retry_policy,
     )
 
 
@@ -68,6 +77,7 @@ def _use_case(
     rate_limiter: FakeRateLimiterPort | None = None,
     budget: FakeBudgetPort | None = None,
     accounting: FakeAccountingPort | None = None,
+    gateway_config: GatewayConfig | None = None,
 ) -> tuple[ChatCompletionUseCase, dict]:
     fakes = {
         "provider": provider or FakeProviderPort(),
@@ -76,7 +86,7 @@ def _use_case(
         "accounting": accounting or FakeAccountingPort(),
     }
     use_case = ChatCompletionUseCase(
-        _gateway_config(),
+        gateway_config or _gateway_config(),
         fakes["provider"],
         fakes["rate_limiter"],
         fakes["budget"],
@@ -267,3 +277,131 @@ async def test_execute_success_records_usage_and_request_log_atomically():
 
     assert len(fakes["budget"].record_calls) == 1
     assert fakes["budget"].record_calls[0][1].usd == result.cost.usd
+
+
+# --- Milestone 3: retry + failover (docs/decisions.md ADR-018) ---------------
+
+
+async def test_execute_retries_transient_failure_on_same_provider_then_succeeds():
+    completion = ProviderCompletion(
+        raw_body={"choices": [], "usage": {}},
+        usage=Usage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+    )
+    provider = FakeProviderPort(
+        responses=[
+            UpstreamError("alpha", "transient blip", retryable=True),
+            UpstreamError("alpha", "transient blip", retryable=True),
+            completion,
+        ]
+    )
+    use_case, fakes = _use_case(provider=provider)
+
+    result = await use_case.execute(
+        ChatCompletionRequest(model="fast", messages=[{"role": "user", "content": "hi"}]),
+        _virtual_key(),
+    )
+
+    # All 3 attempts stayed on alpha — a retryable failure never advances the
+    # chain on its own; it retries the same candidate first.
+    assert len(fakes["provider"].calls) == 3
+    assert all(call["provider"].name == "alpha" for call in fakes["provider"].calls)
+    assert result.route.is_fallback is False
+
+    entry = fakes["accounting"].success_calls[0][3]
+    assert entry.retries == 2
+    assert entry.route_reason == "primary succeeded on attempt 3"
+
+
+async def test_execute_non_retryable_failure_skips_straight_to_fallback():
+    completion = ProviderCompletion(
+        raw_body={"choices": [], "usage": {}},
+        usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+    )
+    provider = FakeProviderPort(
+        responses=[
+            UpstreamError("alpha", "down (injected)", retryable=False),
+            completion,
+        ]
+    )
+    use_case, fakes = _use_case(provider=provider)
+
+    result = await use_case.execute(
+        ChatCompletionRequest(model="fast", messages=[{"role": "user", "content": "hi"}]),
+        _virtual_key(),
+    )
+
+    # Exactly one attempt against alpha (no retry budget spent on a
+    # non-retryable failure) before advancing straight to beta.
+    assert len(fakes["provider"].calls) == 2
+    assert fakes["provider"].calls[0]["provider"].name == "alpha"
+    assert fakes["provider"].calls[1]["provider"].name == "beta"
+    assert result.route.is_fallback is True
+    assert result.route.header_value == "beta/beta-small"
+
+    entry = fakes["accounting"].success_calls[0][3]
+    assert entry.retries == 1
+    assert entry.fallback is True
+    assert "failover" in entry.route_reason
+
+
+async def test_execute_route_reason_accumulates_every_failed_candidate_in_a_longer_chain():
+    """With 2+ fallbacks, the persisted route_reason must name every
+    abandoned candidate, not just the one immediately before the successful
+    one — otherwise a 3-hop failover silently loses the first hop's failure
+    from the debugging trail (docs/decisions.md ADR-018)."""
+    gateway_config = GatewayConfig(
+        providers={
+            "alpha": Provider(name="alpha", base_url="http://alpha/v1", api_key="k1"),
+            "beta": Provider(name="beta", base_url="http://beta/v1", api_key="k2"),
+            "gamma": Provider(name="gamma", base_url="http://gamma/v1", api_key="k3"),
+        },
+        model_aliases={
+            "fast": ModelAlias(
+                alias="fast", primary="alpha-small", fallbacks=("beta-small", "gamma-small")
+            ),
+        },
+        model_prices={
+            "alpha-small": ModelPrice(model="alpha-small", input_per_1m=0.15, output_per_1m=0.60),
+            "beta-small": ModelPrice(model="beta-small", input_per_1m=0.10, output_per_1m=0.40),
+            "gamma-small": ModelPrice(model="gamma-small", input_per_1m=0.05, output_per_1m=0.20),
+        },
+        retry_policy=_FAST_RETRY_POLICY,
+    )
+    completion = ProviderCompletion(
+        raw_body={"choices": [], "usage": {}},
+        usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+    )
+    provider = FakeProviderPort(
+        responses=[
+            UpstreamError("alpha", "down (injected)", retryable=False),
+            UpstreamError("beta", "down (injected)", retryable=False),
+            completion,
+        ]
+    )
+    use_case, fakes = _use_case(provider=provider, gateway_config=gateway_config)
+
+    result = await use_case.execute(
+        ChatCompletionRequest(model="fast", messages=[{"role": "user", "content": "hi"}]),
+        _virtual_key(),
+    )
+
+    assert result.route.header_value == "gamma/gamma-small"
+    entry = fakes["accounting"].success_calls[0][3]
+    assert "alpha/alpha-small" in entry.route_reason
+    assert "beta/beta-small" in entry.route_reason
+
+
+async def test_execute_exhausts_entire_chain_then_raises_and_logs_upstream_error():
+    provider = FakeProviderPort(error=UpstreamError("alpha", "boom", retryable=True))
+    use_case, fakes = _use_case(provider=provider)
+
+    with pytest.raises(UpstreamError):
+        await use_case.execute(
+            ChatCompletionRequest(model="fast", messages=[{"role": "user", "content": "hi"}]),
+            _virtual_key(),
+        )
+
+    # 3 attempts against alpha-small, then 3 against beta-small (the fast
+    # alias's fallback chain), all exhausted before the caller sees a 502.
+    assert len(fakes["provider"].calls) == 6
+    assert fakes["accounting"].upstream_error_calls[0].retries == 5

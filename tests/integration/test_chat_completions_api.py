@@ -10,6 +10,9 @@ import pytest
 
 from prism.api.deps import get_use_case
 from prism.application.chat_completion import ChatCompletionUseCase
+from prism.application.ports import ProviderStreamChunk
+from prism.domain.errors import UpstreamError
+from prism.domain.value_objects import Usage
 from tests.fakes import FakeAccountingPort, FakeBudgetPort, FakeProviderPort, FakeRateLimiterPort
 
 
@@ -77,14 +80,87 @@ def test_unknown_model_not_on_any_allowlist_returns_403_not_404(client, auth_hea
     assert resp.json()["error"]["type"] == "model_not_allowed"
 
 
-def test_streaming_request_returns_400_invalid_request(client, auth_headers):
+def test_streaming_chat_completion_header_contract_and_done(client, auth_headers):
+    stream_chunks = [
+        ProviderStreamChunk(raw={"id": "c1", "choices": [{"delta": {"content": "hello"}}]}),
+        ProviderStreamChunk(
+            raw={"id": "c1", "choices": [{"delta": {}, "finish_reason": "stop"}]},
+            usage=Usage(prompt_tokens=5, completion_tokens=3, total_tokens=8),
+        ),
+    ]
+    fake_accounting = FakeAccountingPort()
+    _override_use_case(
+        client,
+        provider=FakeProviderPort(stream_outcomes=[stream_chunks]),
+        accounting=fake_accounting,
+    )
+
     body = _body()
     body["stream"] = True
-
     resp = client.post("/v1/chat/completions", json=body, headers=auth_headers)
 
-    assert resp.status_code == 400
-    assert resp.json()["error"]["type"] == "invalid_request_error"
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    assert resp.headers["x-prism-provider"] == "alpha/alpha-small"
+    assert resp.headers["x-prism-cache"] == "miss"
+    assert resp.headers["x-prism-fallback"] == "false"
+    assert "x-prism-cost-usd" not in resp.headers
+
+    text = resp.text
+    assert '"content": "hello"' in text
+    assert text.rstrip().endswith("data: [DONE]")
+
+    assert len(fake_accounting.success_calls) == 1
+    _, cost, usage, entry, cache_hit = fake_accounting.success_calls[0]
+    assert cache_hit is False
+    assert usage.total_tokens == 8
+    assert entry.status == "ok"
+
+
+def test_streaming_chat_completion_fallback_sets_header_true(client, auth_headers):
+    success_chunk = ProviderStreamChunk(
+        raw={"id": "c1", "choices": [{"delta": {}, "finish_reason": "stop"}]},
+        usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+    )
+    provider = FakeProviderPort(
+        stream_outcomes=[
+            [UpstreamError("alpha", "down (injected)", retryable=False)],
+            [success_chunk],
+        ]
+    )
+    _override_use_case(client, provider=provider)
+
+    body = _body()
+    body["stream"] = True
+    resp = client.post("/v1/chat/completions", json=body, headers=auth_headers)
+
+    assert resp.status_code == 200
+    assert resp.headers["x-prism-provider"] == "beta/beta-small"
+    assert resp.headers["x-prism-fallback"] == "true"
+
+
+def test_streaming_chat_completion_pre_stream_rejection_returns_normal_json_error(
+    client, auth_headers
+):
+    """A failure before the first chunk (every candidate in the chain
+    exhausted) must look exactly like a non-streaming rejection — a normal
+    JSON 502, not a partially-started SSE response (docs/decisions.md
+    ADR-018)."""
+    # retryable=False so this exercises "every candidate in the chain
+    # failed" without also waiting out the real config's retry backoff
+    # (that timing is already covered by the zero-backoff unit tests in
+    # tests/unit/test_streaming.py).
+    provider = FakeProviderPort(
+        stream_outcomes=[[UpstreamError("alpha", "boom", retryable=False)]]
+    )
+    _override_use_case(client, provider=provider)
+
+    body = _body()
+    body["stream"] = True
+    resp = client.post("/v1/chat/completions", json=body, headers=auth_headers)
+
+    assert resp.status_code == 502
+    assert resp.json()["error"]["type"] == "upstream_error"
 
 
 def test_missing_messages_returns_400_invalid_request(client, auth_headers):
