@@ -39,6 +39,43 @@ class ModelAlias:
 
 
 @dataclass(frozen=True, slots=True)
+class RetryPolicy:
+    """Retry/backoff policy for one attempt against a single provider in an
+    alias's fallback chain (docs/roadmap.md Milestone 3). Failing over to the
+    *next* candidate in the chain is a separate mechanism, driven by
+    `docs/decisions.md` ADR-018's per-failure `retryable` classification, not
+    by this policy — this dataclass only controls how many times, and how
+    long to wait between attempts, against one provider before giving up on
+    it specifically."""
+
+    max_attempts: int
+    initial_backoff_ms: int
+    backoff_multiplier: float
+
+    def __post_init__(self) -> None:
+        # A chain-walk loop keyed on `range(1, max_attempts + 1)` silently
+        # attempts nothing at all if this is < 1 (see docs/decisions.md
+        # ADR-018) — validated here, not just at the JSON-loading edge
+        # (`prism.config.seed_data`), so any other construction path (a
+        # test, a future config source) fails loudly too, the same way
+        # `Usage`/`Cost` validate their own invariants in `domain/value_objects.py`.
+        if self.max_attempts < 1:
+            raise ValueError("max_attempts must be >= 1")
+        if self.initial_backoff_ms < 0:
+            raise ValueError("initial_backoff_ms cannot be negative")
+        if self.backoff_multiplier <= 0:
+            raise ValueError("backoff_multiplier must be positive")
+
+    def backoff_seconds(self, attempt: int) -> float:
+        """Delay before `attempt` (2-indexed: the wait before the 2nd, 3rd,
+        ... attempt against the same provider). `attempt=1` never sleeps —
+        there is nothing to back off from before the first try."""
+        if attempt <= 1:
+            return 0.0
+        return (self.initial_backoff_ms / 1000) * (self.backoff_multiplier ** (attempt - 2))
+
+
+@dataclass(frozen=True, slots=True)
 class AutoRouteConfig:
     """Configuration for the "auto" alias: which tier difficulty routing picks
     from. Unused until Milestone 4 (Semantic Intelligence) — parsed now so
@@ -108,6 +145,13 @@ class RequestLogEntry:
     resolved_provider: str | None = None
     resolved_model: str | None = None
     route_reason: str | None = None
+    # Total attempts across the *whole* alias chain, minus 1 — not "how many
+    # times we retried the resolved provider" specifically. A primary that
+    # fails once non-retryably, immediately followed by a successful
+    # fallback, logs retries=1 despite zero actual same-provider retries
+    # (that request failed over, it never retried). `route_reason` and
+    # `fallback` are what disambiguate "retried" from "failed over" — read
+    # this field alongside them, not in isolation (docs/decisions.md ADR-018).
     retries: int = 0
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 

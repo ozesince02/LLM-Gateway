@@ -18,8 +18,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from prism.domain.entities import AutoRouteConfig, ModelAlias, ModelPrice, Provider
+from prism.domain.entities import AutoRouteConfig, ModelAlias, ModelPrice, Provider, RetryPolicy
 from prism.domain.errors import ConfigError, UnknownModelError
+
+# Falls back to gateway_config.sample.json's own numbers if a config file
+# omits the "retry" block entirely, rather than failing startup over a
+# genuinely optional section.
+DEFAULT_RETRY_POLICY = RetryPolicy(max_attempts=3, initial_backoff_ms=200, backoff_multiplier=2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +33,7 @@ class GatewayConfig:
     model_aliases: dict[str, ModelAlias]
     model_prices: dict[str, ModelPrice]
     auto_route: AutoRouteConfig | None = field(default=None)
+    retry_policy: RetryPolicy = field(default=DEFAULT_RETRY_POLICY)
 
     def resolve_alias(self, alias_or_model: str) -> ModelAlias:
         """Resolve a caller-supplied `model` field to a configured alias.

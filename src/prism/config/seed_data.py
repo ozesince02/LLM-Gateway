@@ -20,11 +20,12 @@ from prism.domain.entities import (
     ModelPrice,
     Provider,
     RateLimit,
+    RetryPolicy,
     SemanticCacheConfig,
     VirtualKey,
 )
 from prism.domain.errors import ConfigError
-from prism.domain.gateway_config import GatewayConfig
+from prism.domain.gateway_config import DEFAULT_RETRY_POLICY, GatewayConfig
 
 _META_KEYS = {"_comment"}
 
@@ -128,11 +129,29 @@ def load_gateway_config(path: Path) -> GatewayConfig:
     if not model_aliases:
         raise ConfigError(f"{path}: no resolvable model aliases configured")
 
+    retry_raw = raw.get("retry")
+    if retry_raw is None:
+        retry_policy = DEFAULT_RETRY_POLICY
+    else:
+        try:
+            # RetryPolicy.__post_init__ validates max_attempts/backoff itself
+            # (domain/entities.py) — a bad value raises ValueError here,
+            # caught below and turned into the same ConfigError as any other
+            # malformed field, so the invariant isn't checked twice.
+            retry_policy = RetryPolicy(
+                max_attempts=int(retry_raw["max_attempts"]),
+                initial_backoff_ms=int(retry_raw["initial_backoff_ms"]),
+                backoff_multiplier=float(retry_raw["backoff_multiplier"]),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ConfigError(f"{path}: malformed 'retry' block: {exc}") from exc
+
     return GatewayConfig(
         providers=providers,
         model_aliases=model_aliases,
         model_prices={},  # filled in by the caller via `with_prices`, see below
         auto_route=auto_route,
+        retry_policy=retry_policy,
     )
 
 
@@ -150,6 +169,7 @@ def load_all(
         model_aliases=gateway_config.model_aliases,
         model_prices=prices,
         auto_route=gateway_config.auto_route,
+        retry_policy=gateway_config.retry_policy,
     )
     virtual_keys = load_seed_keys(seed_keys_path)
 

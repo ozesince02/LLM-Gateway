@@ -26,23 +26,22 @@ class UnknownModelError(PrismError):
 
 class UpstreamError(PrismError):
     """A provider call failed (non-2xx, timeout, or malformed response).
-    Milestone 1 has no retry/failover yet (see docs/roadmap.md Milestone 3),
-    so any upstream failure surfaces directly as a gateway error."""
 
-    def __init__(self, provider_name: str, message: str):
+    `retryable` (docs/decisions.md ADR-018) says whether the *same* provider
+    is worth trying again with backoff, as opposed to moving straight to the
+    next candidate in the alias's fallback chain. Set by whichever adapter
+    raises this — only the adapter that made the call knows whether the
+    failure looked transient (a timeout, a connection error, a generic 5xx)
+    or a clear signal that this provider specifically won't succeed right
+    now (429 rate-limited, 503 down) or has a data problem (malformed body).
+    `ChatCompletionUseCase` is the only thing that reads this flag; if every
+    candidate in the chain is exhausted, the last `UpstreamError` still
+    surfaces as a gateway 502 exactly as before this flag existed."""
+
+    def __init__(self, provider_name: str, message: str, *, retryable: bool = True):
         self.provider_name = provider_name
+        self.retryable = retryable
         super().__init__(f"Upstream error from {provider_name}: {message}")
-
-
-class StreamingNotSupportedError(PrismError):
-    """`"stream": true` is accepted by the wire format but not yet implemented
-    (see docs/roadmap.md Milestone 3: Streaming & Reliability) — a deliberate,
-    named gap rather than a silently buffered fake stream."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            "Streaming is not yet supported by this gateway (see docs/roadmap.md Milestone 3)."
-        )
 
 
 class AuthenticationError(PrismError):

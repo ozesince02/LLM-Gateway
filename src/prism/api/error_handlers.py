@@ -20,7 +20,6 @@ from prism.domain.errors import (
     ConfigError,
     ModelNotAllowedError,
     RateLimitExceededError,
-    StreamingNotSupportedError,
     UnknownModelError,
     UpstreamError,
 )
@@ -43,10 +42,6 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(UnknownModelError)
     async def _unknown_model(request: Request, exc: UnknownModelError):
         return error_response(404, str(exc), "not_found_error", "not_found_error")
-
-    @app.exception_handler(StreamingNotSupportedError)
-    async def _streaming_not_supported(request: Request, exc: StreamingNotSupportedError):
-        return error_response(400, str(exc), "invalid_request_error", "invalid_request_error")
 
     @app.exception_handler(AuthenticationError)
     async def _authentication_error(request: Request, exc: AuthenticationError):

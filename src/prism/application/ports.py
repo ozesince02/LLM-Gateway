@@ -6,6 +6,7 @@ out (see docs/decisions.md ADR-007, docs/architecture.md).
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -23,6 +24,18 @@ class ProviderCompletion:
     usage: Usage
 
 
+@dataclass(frozen=True, slots=True)
+class ProviderStreamChunk:
+    """One parsed SSE event from a streaming provider call. `usage` is
+    non-`None` only on the final chunk (docs/roadmap.md Milestone 3) — the
+    mock providers always include it there; a real provider that omits it
+    (docs/roadmap.md "Beyond the Capstone" §6) means every chunk's `usage`
+    stays `None` and the use case records cost 0 with a logged warning."""
+
+    raw: dict[str, Any]
+    usage: Usage | None = None
+
+
 class ProviderPort(Protocol):
     async def complete(
         self, *, provider: Provider, model: str, messages: list[dict[str, Any]]
@@ -35,6 +48,36 @@ class ProviderPort(Protocol):
         PRISM_PROBLEM_STATEMENT.md §Technical Requirements: "Handle
         malformed upstream responses ... gracefully, with documented
         behavior."
+        """
+        ...
+
+    def stream_complete(
+        self, *, provider: Provider, model: str, messages: list[dict[str, Any]]
+    ) -> AsyncGenerator[ProviderStreamChunk, None]:
+        """Opens a streaming chat completion, yielding one `ProviderStreamChunk`
+        per upstream SSE event, stopping (`StopAsyncIteration`) on the
+        upstream's own `data: [DONE]` — DONE-handling is entirely
+        gateway-owned, not upstream-byte-dependent, so a real provider's
+        exact termination framing never leaks past this port.
+
+        Must raise `UpstreamError` (docs/decisions.md ADR-018, `retryable`
+        set per the same classification `complete` uses) if the connection
+        or initial response status indicates failure *before* the first
+        chunk is yielded. `ChatCompletionUseCase.prepare_stream` treats
+        pulling that first chunk as the commit point: once it succeeds, any
+        later exception from this iterator is a mid-stream failure and must
+        never be retried or failed over (that would splice two providers'
+        partial outputs — PRISM_PROBLEM_STATEMENT.md §Avoid These Mistakes)
+        — it is instead surfaced to the client as one terminal SSE error
+        event by `ChatCompletionUseCase.forward_stream`.
+
+        Typed as `AsyncGenerator`, not the narrower `AsyncIterator`, on
+        purpose: `ChatCompletionUseCase.forward_stream` calls `.aclose()` on
+        the still-open tail of this generator when the real client
+        disconnects mid-stream, to deterministically close the underlying
+        upstream connection rather than leaving it to garbage collection.
+        Every implementation (this port's real adapter and every test fake)
+        is an `async def` generator function for exactly this reason.
         """
         ...
 

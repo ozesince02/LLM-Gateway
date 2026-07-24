@@ -24,7 +24,19 @@ REQUEST_DURATION_SECONDS = Histogram(
 
 UPSTREAM_DURATION_SECONDS = Histogram(
     "prism_upstream_duration_seconds",
-    "Latency of calls to upstream providers",
+    "Latency of non-streaming calls to upstream providers",
+    ["provider", "model"],
+)
+
+UPSTREAM_STREAM_DURATION_SECONDS = Histogram(
+    "prism_upstream_stream_duration_seconds",
+    "Duration of an entire streaming session with an upstream provider, from "
+    "the initial request to the stream ending (clean or failed) — a "
+    "deliberately separate histogram from prism_upstream_duration_seconds "
+    "(docs/roadmap.md Milestone 3): a full stream can legitimately take many "
+    "seconds while still being healthy, and folding that into the same "
+    "buckets as a single non-streaming request/response round trip would "
+    "skew both distributions' percentiles.",
     ["provider", "model"],
 )
 
@@ -48,6 +60,17 @@ REDIS_UNAVAILABLE_TOTAL = Counter(
     "policy because the circuit breaker was open or Redis errored "
     "(docs/decisions.md ADR-012)",
     ["check"],
+)
+
+FALLBACK_TOTAL = Counter(
+    "prism_fallback_total",
+    "Requests ultimately served by a fallback provider instead of the "
+    "alias's primary (docs/roadmap.md Milestone 3) — recorded here in api/, "
+    "not application/, so the use case that decides retry/failover "
+    "(docs/decisions.md ADR-018) stays free of metrics I/O (ADR-007); the "
+    "existing prism_upstream_errors_total{provider} and each request's "
+    "persisted `retries` count already give per-attempt/per-provider detail",
+    ["provider"],
 )
 
 ACCOUNTING_WRITE_FAILURES_TOTAL = Counter(
