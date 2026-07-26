@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+from prism.application.cache_decision import CacheDecisionService
 from prism.application.chat_completion import (
     ChatCompletionRequest,
     ChatCompletionUseCase,
@@ -32,7 +33,15 @@ from prism.domain.entities import (
 from prism.domain.errors import ModelNotAllowedError, UpstreamError
 from prism.domain.gateway_config import GatewayConfig
 from prism.domain.value_objects import RouteDecision, Usage
-from tests.fakes import FakeAccountingPort, FakeBudgetPort, FakeProviderPort, FakeRateLimiterPort
+from tests.fakes import (
+    FakeAccountingPort,
+    FakeBudgetPort,
+    FakeCachePort,
+    FakeEmbeddingPort,
+    FakeProviderPort,
+    FakeRateLimiterPort,
+    FakeRoutingService,
+)
 
 _FAST_RETRY_POLICY = RetryPolicy(max_attempts=3, initial_backoff_ms=0, backoff_multiplier=1)
 
@@ -73,6 +82,9 @@ def _use_case(provider: FakeProviderPort) -> tuple[ChatCompletionUseCase, dict]:
         "rate_limiter": FakeRateLimiterPort(),
         "budget": FakeBudgetPort(),
         "accounting": FakeAccountingPort(),
+        "embedding": FakeEmbeddingPort(),
+        "cache": FakeCachePort(),
+        "routing": FakeRoutingService(),
     }
     use_case = ChatCompletionUseCase(
         _gateway_config(),
@@ -80,6 +92,10 @@ def _use_case(provider: FakeProviderPort) -> tuple[ChatCompletionUseCase, dict]:
         fakes["rate_limiter"],
         fakes["budget"],
         fakes["accounting"],
+        fakes["embedding"],
+        fakes["cache"],
+        CacheDecisionService(),
+        fakes["routing"],
     )
     return use_case, fakes
 
@@ -236,7 +252,15 @@ async def test_forward_stream_accounting_tail_failure_after_content_sent_degrade
         "accounting": FakeAccountingPort(),
     }
     use_case = ChatCompletionUseCase(
-        gateway_config, provider, fakes["rate_limiter"], fakes["budget"], fakes["accounting"]
+        gateway_config,
+        provider,
+        fakes["rate_limiter"],
+        fakes["budget"],
+        fakes["accounting"],
+        FakeEmbeddingPort(),
+        FakeCachePort(),
+        CacheDecisionService(),
+        FakeRoutingService(),
     )
 
     handle = await use_case.prepare_stream(_request(), _virtual_key())

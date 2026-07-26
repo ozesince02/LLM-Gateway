@@ -9,11 +9,21 @@ from __future__ import annotations
 import pytest
 
 from prism.api.deps import get_use_case
+from prism.application.cache_decision import CacheDecisionService
 from prism.application.chat_completion import ChatCompletionUseCase
 from prism.application.ports import ProviderStreamChunk
+from prism.domain.entities import CacheEntry
 from prism.domain.errors import UpstreamError
 from prism.domain.value_objects import Usage
-from tests.fakes import FakeAccountingPort, FakeBudgetPort, FakeProviderPort, FakeRateLimiterPort
+from tests.fakes import (
+    FakeAccountingPort,
+    FakeBudgetPort,
+    FakeCachePort,
+    FakeEmbeddingPort,
+    FakeProviderPort,
+    FakeRateLimiterPort,
+    FakeRoutingService,
+)
 
 
 def _body(model="fast", content="hello"):
@@ -51,19 +61,73 @@ def test_chat_completion_smart_alias_routes_to_large_model(client, fake_provider
     assert fake_provider.calls[0]["model"] == "alpha-large"
 
 
-def test_unresolvable_but_allowed_model_returns_404_not_403(client, auth_headers):
-    # "auto" is on the research key's allowlist (data/seed_keys.json), so the
-    # allowlist check passes — but it isn't a resolvable alias in
-    # gateway_config yet (Milestone 4), so this reaches resolve_alias's 404,
-    # not the allowlist's 403. Confirms the two checks are independent and
-    # ordered correctly (docs/architecture.md), using real seed data rather
-    # than a string no key would ever allow.
+def test_auto_alias_classifies_and_resolves_to_a_concrete_model(
+    client, fake_provider, fake_routing, auth_headers
+):
+    # "auto" is on the research key's allowlist (data/seed_keys.json); the
+    # fake routing service (tests/integration/conftest.py) classifies every
+    # prompt to "fast" by default — confirms Milestone 4's auto-resolution
+    # actually replaces the alias before the retry/failover chain ever runs,
+    # not that "auto" is merely accepted without being resolved.
     resp = client.post("/v1/chat/completions", json=_body(model="auto"), headers=auth_headers)
 
-    assert resp.status_code == 404
-    error = resp.json()["error"]
-    assert error["type"] == "not_found_error"
-    assert "auto" in error["message"]
+    assert resp.status_code == 200
+    assert resp.headers["x-prism-provider"] == "alpha/alpha-small"
+    assert fake_provider.calls[0]["model"] == "alpha-small"
+    assert len(fake_routing.calls) == 1
+
+
+def test_cache_hit_returns_stored_response_with_zero_cost_and_no_provider_call(client):
+    # search key: semantic_cache enabled, threshold 0.92 (data/seed_keys.json).
+    search_headers = {"Authorization": "Bearer prism-sk-search-1a2b3c"}
+    cached_entry = CacheEntry(
+        virtual_key="prism-sk-search-1a2b3c",
+        alias="fast",
+        prompt_text="hello",
+        embedding=(1.0, 0.0, 0.0),  # matches FakeEmbeddingPort's fixed vector
+        response_body={
+            "id": "chatcmpl-cached",
+            "choices": [{"message": {"role": "assistant", "content": "cached answer"}}],
+        },
+        entry_id=7,
+    )
+    fake_provider = FakeProviderPort()
+    _override_use_case(client, provider=fake_provider, cache=FakeCachePort([cached_entry]))
+
+    resp = client.post("/v1/chat/completions", json=_body(), headers=search_headers)
+
+    assert resp.status_code == 200
+    assert resp.headers["x-prism-cache"] == "hit"
+    assert resp.headers["x-prism-cost-usd"] == "0.000000"
+    assert resp.json()["id"] == "chatcmpl-cached"
+    assert fake_provider.calls == []  # the whole point of a cache hit
+
+
+def test_cache_miss_stores_new_entry_after_a_successful_completion(client, fake_provider):
+    search_headers = {"Authorization": "Bearer prism-sk-search-1a2b3c"}
+    cache = FakeCachePort()  # no seeded candidates -> guaranteed miss
+    _override_use_case(client, provider=fake_provider, cache=cache)
+
+    resp = client.post("/v1/chat/completions", json=_body(), headers=search_headers)
+
+    assert resp.status_code == 200
+    assert resp.headers["x-prism-cache"] == "miss"
+    assert len(cache.stored) == 1
+    assert cache.stored[0]["alias"] == "fast"
+    assert cache.stored[0]["prompt_text"] == "hello"
+
+
+def test_cache_disabled_for_key_never_looks_up_or_stores(client, fake_provider, auth_headers):
+    # research key (the default `client`/`auth_headers` fixture):
+    # semantic_cache.enabled=False in data/seed_keys.json.
+    cache = FakeCachePort()
+    _override_use_case(client, provider=fake_provider, cache=cache)
+
+    resp = client.post("/v1/chat/completions", json=_body(), headers=auth_headers)
+
+    assert resp.status_code == 200
+    assert resp.headers["x-prism-cache"] == "miss"
+    assert cache.stored == []
 
 
 def test_unknown_model_not_on_any_allowlist_returns_403_not_404(client, auth_headers):
@@ -229,6 +293,10 @@ def _override_use_case(client, **port_overrides) -> None:
         port_overrides.get("rate_limiter", FakeRateLimiterPort()),
         port_overrides.get("budget", FakeBudgetPort()),
         port_overrides.get("accounting", FakeAccountingPort()),
+        port_overrides.get("embedding", FakeEmbeddingPort()),
+        port_overrides.get("cache", FakeCachePort()),
+        CacheDecisionService(),
+        port_overrides.get("routing", FakeRoutingService()),
     )
     client.app.dependency_overrides[get_use_case] = lambda: use_case
 

@@ -1,10 +1,11 @@
 """Integration tests exercise the real FastAPI app — real routers, real
 middleware, real error handlers, real config loaded from data/*.json — but
 with a *test* lifespan (`_test_lifespan` below) instead of the production one
-from `prism.api.app.lifespan`: no Postgres, no Redis, no Docker required to
-run `pytest` (see docs/decisions.md: Test Strategy decision). Every port the
-use case depends on is a fake from tests/fakes.py, wired in exactly like
-`fake_provider` already was in Milestone 1 — Milestone 2 just adds four more.
+from `prism.api.app.lifespan`: no Postgres, no Redis, no real embedding
+model, no Docker required to run `pytest` (see docs/decisions.md: Test
+Strategy decision). Every port the use case depends on is a fake from
+tests/fakes.py, wired in exactly like `fake_provider` already was in
+Milestone 1 — each milestone since has just added a few more.
 """
 
 from __future__ import annotations
@@ -17,26 +18,37 @@ from fastapi.testclient import TestClient
 
 from prism.api.app import create_app
 from prism.api.deps import get_use_case
+from prism.application.cache_decision import CacheDecisionService
 from prism.application.chat_completion import ChatCompletionUseCase
 from prism.application.ports import ProviderCompletion
 from prism.config.logging import setup_logging
 from prism.config.seed_data import load_all
 from prism.config.settings import get_settings
 from prism.domain.value_objects import Usage
-from tests.fakes import FakeAccountingPort, FakeBudgetPort, FakeProviderPort, FakeRateLimiterPort
+from tests.fakes import (
+    FakeAccountingPort,
+    FakeBudgetPort,
+    FakeCachePort,
+    FakeEmbeddingPort,
+    FakeProviderPort,
+    FakeRateLimiterPort,
+    FakeRoutingService,
+)
 
 # research team: allows fast/smart/auto, $500 budget — a key with enough
 # headroom that ordinary test traffic never trips its (real, but generous)
-# allowlist or budget on its own. data/seed_keys.json.
+# allowlist or budget on its own. data/seed_keys.json. Its semantic_cache is
+# disabled, so the default `client` fixture never triggers cache logic
+# unless a test explicitly overrides the virtual key or the cache port.
 VALID_KEY = "prism-sk-research-4d5e6f"
 
 
 @asynccontextmanager
 async def _test_lifespan(app: FastAPI):
     """Loads the real seed data (plain JSON reads, no I/O dependency risk)
-    but skips every Postgres/Redis-touching startup step from the production
-    lifespan — `app.state.use_case` is left for each test to set via
-    `dependency_overrides`."""
+    but skips every Postgres/Redis/model-loading startup step from the
+    production lifespan — `app.state.use_case` is left for each test to set
+    via `dependency_overrides`."""
     settings = get_settings()
     setup_logging(settings.log_level)
     gateway_config, virtual_keys = load_all(
@@ -96,7 +108,30 @@ def fake_accounting() -> FakeAccountingPort:
 
 
 @pytest.fixture
-def client(fake_provider, fake_rate_limiter, fake_budget, fake_accounting):
+def fake_embedding() -> FakeEmbeddingPort:
+    return FakeEmbeddingPort()
+
+
+@pytest.fixture
+def fake_cache() -> FakeCachePort:
+    return FakeCachePort()
+
+
+@pytest.fixture
+def fake_routing() -> FakeRoutingService:
+    return FakeRoutingService()
+
+
+@pytest.fixture
+def client(
+    fake_provider,
+    fake_rate_limiter,
+    fake_budget,
+    fake_accounting,
+    fake_embedding,
+    fake_cache,
+    fake_routing,
+):
     test_app = create_app(lifespan_fn=_test_lifespan)
     with TestClient(test_app) as test_client:
         gateway_config = test_app.state.gateway_config
@@ -106,6 +141,10 @@ def client(fake_provider, fake_rate_limiter, fake_budget, fake_accounting):
             fake_rate_limiter,
             fake_budget,
             fake_accounting,
+            fake_embedding,
+            fake_cache,
+            CacheDecisionService(),
+            fake_routing,
         )
         test_app.dependency_overrides[get_use_case] = lambda: fake_use_case
         yield test_client

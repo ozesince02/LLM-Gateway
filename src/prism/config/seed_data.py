@@ -179,3 +179,42 @@ def load_all(
             gateway_config.price_for_model(model)  # raises ConfigError if missing
 
     return gateway_config, virtual_keys
+
+
+def load_routing_examples(path: Path) -> list[tuple[str, str]]:
+    """Parses `data/routing_examples.jsonl`'s hand-authored `{"prompt":
+    ..., "tier": "simple"|"complex"}` examples (docs/decisions.md ADR-022) —
+    returns bare `(prompt, tier)` pairs; embedding them is `api.app`'s
+    lifespan's job (needs the async `EmbeddingPort`, which this
+    synchronous, I/O-only loader deliberately doesn't depend on).
+
+    Never confuse this with `data/routing_eval.jsonl`: that file's labels
+    are eval-only (docs/DATA_MODEL.md §Source Data Files) and this loader
+    never reads it."""
+    examples: list[tuple[str, str]] = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError as exc:
+        raise ConfigError(f"Routing examples file not found: {path}") from exc
+
+    for line_number, line in enumerate(lines, start=1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+            prompt = entry["prompt"]
+            tier = entry["tier"]
+        except json.JSONDecodeError as exc:
+            raise ConfigError(f"{path}:{line_number}: not valid JSON: {exc}") from exc
+        except (KeyError, TypeError) as exc:
+            raise ConfigError(f"{path}:{line_number}: missing 'prompt'/'tier': {exc}") from exc
+        if tier not in ("simple", "complex"):
+            raise ConfigError(
+                f"{path}:{line_number}: tier must be 'simple' or 'complex', got {tier!r}"
+            )
+        examples.append((prompt, tier))
+
+    if not examples:
+        raise ConfigError(f"{path}: no routing examples found")
+    return examples

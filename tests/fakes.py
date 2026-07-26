@@ -8,6 +8,7 @@ FastAPI app agree on what "rejected" looks like.
 from __future__ import annotations
 
 from prism.application.ports import ProviderCompletion, ProviderStreamChunk
+from prism.application.routing_service import RoutingDecision
 
 
 class FakeProviderPort:
@@ -110,3 +111,74 @@ class FakeAccountingPort:
 
     async def get_current_spend(self, virtual_key: str, period: str) -> float:
         return 0.0
+
+
+class FakeEmbeddingPort:
+    """Returns a fixed, configurable vector regardless of input text — tests
+    that care about *which* vector was produced pass one in; tests that only
+    care that embedding happened (or didn't) read `.calls`. `error`, if set,
+    is raised instead — for exercising the cache lookup's failure-tolerance
+    (docs/decisions.md ADR-024)."""
+
+    def __init__(self, vector: tuple[float, ...] = (1.0, 0.0, 0.0), error: Exception | None = None):
+        self._vector = vector
+        self._error = error
+        self.calls: list[str] = []
+
+    async def embed(self, text: str) -> tuple[float, ...]:
+        self.calls.append(text)
+        if self._error:
+            raise self._error
+        return self._vector
+
+
+class FakeCachePort:
+    """In-memory `CachePort`: `candidates` filters a fixed seed list by
+    `(virtual_key, alias)` exactly like the real Postgres query scopes its
+    `WHERE` clause — tests that want to prove per-key/per-alias scoping can
+    seed candidates for a *different* key/alias and assert they never come
+    back. `candidates_error`, if set, is raised instead — for exercising the
+    cache lookup's failure-tolerance (docs/decisions.md ADR-024)."""
+
+    def __init__(self, candidates: list | None = None, candidates_error: Exception | None = None):
+        self._candidates = list(candidates) if candidates else []
+        self._candidates_error = candidates_error
+        self.stored: list[dict] = []
+        self.hits: list[int] = []
+
+    async def candidates(self, *, virtual_key: str, alias: str) -> list:
+        if self._candidates_error:
+            raise self._candidates_error
+        return [
+            c for c in self._candidates if c.virtual_key == virtual_key and c.alias == alias
+        ]
+
+    async def store(self, *, virtual_key, alias, prompt_text, embedding, response_body) -> None:
+        self.stored.append(
+            {
+                "virtual_key": virtual_key,
+                "alias": alias,
+                "prompt_text": prompt_text,
+                "embedding": embedding,
+                "response_body": response_body,
+            }
+        )
+
+    async def record_hit(self, entry_id) -> None:
+        self.hits.append(entry_id)
+
+
+class FakeRoutingService:
+    """Classifies every prompt to the same fixed `(alias, reason)` —
+    `ChatCompletionUseCase` never constructs a `RoutingService` itself, so
+    tests that don't exercise `auto` can pass this in without needing real
+    labeled examples or a real embedding model."""
+
+    def __init__(self, alias: str = "fast", reason: str = "auto: fake classification"):
+        self._alias = alias
+        self._reason = reason
+        self.calls: list[str] = []
+
+    async def classify(self, prompt: str) -> RoutingDecision:
+        self.calls.append(prompt)
+        return RoutingDecision(alias=self._alias, reason=self._reason)

@@ -81,3 +81,50 @@ ACCOUNTING_WRITE_FAILURES_TOTAL = Counter(
     "degradation actually observable instead of invisible",
     ["path"],
 )
+
+CACHE_LOOKUPS_TOTAL = Counter(
+    "prism_cache_lookups_total",
+    "Semantic cache lookups for a key with caching enabled, by outcome "
+    "(docs/decisions.md ADR-021) — recorded in api/, not application/, same "
+    "reasoning as prism_fallback_total: the use case that makes the "
+    "hit/miss decision (CacheDecisionService) stays free of metrics I/O "
+    "(ADR-007).",
+    ["result"],  # "hit" | "miss"
+)
+
+AUTO_ROUTE_DECISIONS_TOTAL = Counter(
+    "prism_auto_route_decisions_total",
+    "`auto` alias classification outcomes, by resolved tier "
+    "(docs/decisions.md ADR-022) — same api/-layer recording convention as "
+    "prism_fallback_total/prism_cache_lookups_total.",
+    ["alias"],  # "fast" | "smart"
+)
+
+EMBEDDING_DURATION_SECONDS = Histogram(
+    "prism_embedding_duration_seconds",
+    "Latency of local embedding-model inference (docs/decisions.md ADR-001) "
+    "— the one CPU-bound piece of this gateway, offloaded to a thread pool "
+    "but still worth watching for regressions (e.g. a model swap).",
+)
+
+CACHE_LOOKUP_FAILURES_TOTAL = Counter(
+    "prism_cache_lookup_failures_total",
+    "Semantic cache lookups (embedding the prompt + fetching Postgres "
+    "candidates, as one combined step) that raised instead of completing — "
+    "the request still proceeds to the provider as an ordinary cache miss "
+    "rather than failing outright (docs/decisions.md ADR-024). Plays the "
+    "same role for the cache's *read* path that "
+    "prism_accounting_write_failures_total plays for accounting writes: "
+    "making a best-effort degradation observable instead of invisible.",
+)
+
+CACHE_WRITE_FAILURES_TOTAL = Counter(
+    "prism_cache_write_failures_total",
+    "Postgres cache writes (a new entry, or a hit_count increment) that "
+    "failed after a completed request — best-effort, never raised back to "
+    "the caller (docs/decisions.md ADR-020), the same 'adapter owns its own "
+    "I/O failures' pattern ADR-016's AccountingPort already uses. Distinct "
+    "from prism_accounting_write_failures_total: a cache write failing is "
+    "not an accounting write.",
+    ["path"],  # "store" | "record_hit"
+)

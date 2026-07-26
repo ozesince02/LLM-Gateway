@@ -6,19 +6,24 @@ never re-read JSON files or re-construct dependencies per request.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI
+from sentence_transformers import SentenceTransformer
 
 from prism.api.error_handlers import register_error_handlers
 from prism.api.middleware.logging import RequestLoggingMiddleware
 from prism.api.routers import chat, health, metrics
+from prism.application.cache_decision import CacheDecisionService
 from prism.application.chat_completion import ChatCompletionUseCase
+from prism.application.routing_service import RoutingExample, RoutingService
 from prism.config.logging import setup_logging
-from prism.config.seed_data import load_all
+from prism.config.seed_data import load_all, load_routing_examples
 from prism.config.settings import get_settings
+from prism.domain.errors import ConfigError
 from prism.infrastructure.cache.budget import RedisBudgetAdapter
 from prism.infrastructure.cache.circuit_breaker import CircuitBreaker
 from prism.infrastructure.cache.rate_limiter import RedisRateLimiterAdapter
@@ -26,8 +31,12 @@ from prism.infrastructure.cache.redis_client import create_redis_client
 from prism.infrastructure.db.engine import create_engine, create_session_factory
 from prism.infrastructure.db.repositories import (
     PostgresAccountingRepository,
+    PostgresCacheRepository,
     VirtualKeyRepository,
     current_period,
+)
+from prism.infrastructure.embeddings.sentence_transformer_embedder import (
+    SentenceTransformerEmbedder,
 )
 from prism.infrastructure.providers.http_provider import HttpProviderAdapter
 
@@ -90,12 +99,50 @@ async def lifespan(app: FastAPI):
         if spent:
             await budget_port.set_current_spend(key.virtual_key, spent)
 
+    # Embedding model loaded once, synchronously, before the app accepts
+    # traffic — a few seconds of startup latency here is the right trade
+    # for never touching the model hub again at request time
+    # (docs/decisions.md ADR-004/ADR-020), and there's no concurrent
+    # request-serving happening yet for this to block.
+    embedder = SentenceTransformerEmbedder(SentenceTransformer(settings.embedding_model_name))
+    cache_port = PostgresCacheRepository(session_factory)
+    cache_decision = CacheDecisionService()
+
+    if gateway_config.auto_route is None:
+        raise ConfigError(
+            f"{settings.gateway_config_path}: no 'auto' alias (route_by_difficulty) "
+            "configured, but the auto router requires one"
+        )
+    routing_examples_raw = load_routing_examples(settings.routing_examples_path)
+    # Embedded concurrently, not one sequential `await` per example — each
+    # embed() call is offloaded to the thread pool (docs/decisions.md
+    # ADR-001), so awaiting them one at a time leaves that pool at
+    # concurrency 1 for no reason during what's otherwise a one-time,
+    # startup-blocking cost.
+    example_embeddings = await asyncio.gather(
+        *(embedder.embed(prompt) for prompt, _tier in routing_examples_raw)
+    )
+    routing_examples = [
+        RoutingExample(prompt=prompt, tier=tier, embedding=embedding)
+        for (prompt, tier), embedding in zip(
+            routing_examples_raw, example_embeddings, strict=True
+        )
+    ]
+    routing_service = RoutingService(
+        routing_examples, gateway_config.auto_route, embedder, k=settings.routing_knn_k
+    )
+    logger.info("routing_examples_loaded count=%d", len(routing_examples))
+
     use_case = ChatCompletionUseCase(
         gateway_config,
         HttpProviderAdapter(http_client),
         rate_limiter,
         budget_port,
         accounting,
+        embedder,
+        cache_port,
+        cache_decision,
+        routing_service,
     )
 
     app.state.settings = settings

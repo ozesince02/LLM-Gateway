@@ -40,6 +40,26 @@ class Cost:
 
 
 @dataclass(frozen=True, slots=True)
+class SimilarityScore:
+    """A cosine similarity between two embedding vectors, always in [-1, 1]
+    (in practice close to [0, 1] for sentence embeddings of natural-language
+    text — see `domain/cache.py`). Kept as a distinct type, not a bare float,
+    for the same reason `Cost` is: a similarity score and an arbitrary float
+    should never be silently interchangeable, and callers comparing a score
+    against a per-key `similarity_threshold` (docs/decisions.md ADR-021)
+    should be comparing two values of the same declared meaning."""
+
+    value: float
+
+    def __post_init__(self) -> None:
+        if not -1.0 - 1e-9 <= self.value <= 1.0 + 1e-9:
+            raise ValueError(f"cosine similarity out of range: {self.value}")
+
+    def meets(self, threshold: float) -> bool:
+        return self.value >= threshold
+
+
+@dataclass(frozen=True, slots=True)
 class RouteDecision:
     """Which provider/model actually served a request, and whether it was a
     fallback. Milestone 1 only ever produces is_fallback=False (no failover

@@ -13,6 +13,11 @@ dependencies = [
     "asyncpg>=0.29",
     "alembic>=1.13",
     "redis>=5.0",
+    # Local embedding model for the semantic cache and the `auto` router
+    # (docs/decisions.md ADR-004, ADR-020, ADR-022) — pulls in torch/
+    # transformers/numpy transitively; a real, deliberate increase in
+    # image size and build time, not an accident.
+    "sentence-transformers>=3.0",
 ]
 
 [dependency-groups]

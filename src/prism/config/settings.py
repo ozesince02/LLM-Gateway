@@ -24,6 +24,14 @@ class Settings(BaseSettings):
     model_pricing_path: Path = Path("data/model_pricing.json")
     seed_keys_path: Path = Path("data/seed_keys.json")
     gateway_config_path: Path = Path("data/gateway_config.sample.json")
+    routing_examples_path: Path = Path("data/routing_examples.jsonl")
+
+    # Semantic cache + `auto` router (docs/decisions.md ADR-004/ADR-020/
+    # ADR-022): the local embedding model name, and how many nearest
+    # labeled examples the auto-router's majority vote considers. Odd `k`
+    # so a two-tier vote can't tie.
+    embedding_model_name: str = "paraphrase-MiniLM-L6-v2"
+    routing_knn_k: int = 5
 
     provider_connect_timeout_s: float = 5.0
     provider_read_timeout_s: float = 30.0

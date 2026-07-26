@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import pytest
 
+from prism.application.cache_decision import CacheDecisionService
 from prism.application.chat_completion import ChatCompletionRequest, ChatCompletionUseCase
 from prism.application.ports import ProviderCompletion
 from prism.domain.entities import (
+    CacheEntry,
     ModelAlias,
     ModelPrice,
     Provider,
@@ -31,7 +33,15 @@ from prism.domain.errors import (
 )
 from prism.domain.gateway_config import GatewayConfig
 from prism.domain.value_objects import Usage
-from tests.fakes import FakeAccountingPort, FakeBudgetPort, FakeProviderPort, FakeRateLimiterPort
+from tests.fakes import (
+    FakeAccountingPort,
+    FakeBudgetPort,
+    FakeCachePort,
+    FakeEmbeddingPort,
+    FakeProviderPort,
+    FakeRateLimiterPort,
+    FakeRoutingService,
+)
 
 # Zero backoff so retry tests don't spend real wall-clock time — attempt
 # counts/ordering are what's under test here, not the actual sleep duration
@@ -78,12 +88,18 @@ def _use_case(
     budget: FakeBudgetPort | None = None,
     accounting: FakeAccountingPort | None = None,
     gateway_config: GatewayConfig | None = None,
+    embedding: FakeEmbeddingPort | None = None,
+    cache: FakeCachePort | None = None,
+    routing: FakeRoutingService | None = None,
 ) -> tuple[ChatCompletionUseCase, dict]:
     fakes = {
         "provider": provider or FakeProviderPort(),
         "rate_limiter": rate_limiter or FakeRateLimiterPort(),
         "budget": budget or FakeBudgetPort(),
         "accounting": accounting or FakeAccountingPort(),
+        "embedding": embedding or FakeEmbeddingPort(),
+        "cache": cache or FakeCachePort(),
+        "routing": routing or FakeRoutingService(),
     }
     use_case = ChatCompletionUseCase(
         gateway_config or _gateway_config(),
@@ -91,6 +107,10 @@ def _use_case(
         fakes["rate_limiter"],
         fakes["budget"],
         fakes["accounting"],
+        fakes["embedding"],
+        fakes["cache"],
+        CacheDecisionService(),
+        fakes["routing"],
     )
     return use_case, fakes
 
@@ -405,3 +425,161 @@ async def test_execute_exhausts_entire_chain_then_raises_and_logs_upstream_error
     # alias's fallback chain), all exhausted before the caller sees a 502.
     assert len(fakes["provider"].calls) == 6
     assert fakes["accounting"].upstream_error_calls[0].retries == 5
+
+
+# --- Milestone 4: semantic cache + auto routing (docs/decisions.md ADR-020/021/022/024) ---
+
+
+def _cache_enabled_key(**overrides) -> VirtualKey:
+    return _virtual_key(
+        semantic_cache=SemanticCacheConfig(enabled=True, similarity_threshold=0.9), **overrides
+    )
+
+
+async def test_execute_cache_hit_skips_the_provider_entirely():
+    cached = CacheEntry(
+        virtual_key="test-key",
+        alias="fast",
+        prompt_text="hi",
+        embedding=(1.0, 0.0, 0.0),  # matches FakeEmbeddingPort's default vector
+        response_body={"id": "cached", "choices": []},
+        entry_id=7,
+    )
+    provider = FakeProviderPort()
+    cache = FakeCachePort([cached])
+    use_case, fakes = _use_case(provider=provider, cache=cache)
+
+    result = await use_case.execute(
+        ChatCompletionRequest(model="fast", messages=[{"role": "user", "content": "hi"}]),
+        _cache_enabled_key(),
+    )
+
+    assert result.cache_status == "hit"
+    assert result.cost.usd == 0.0
+    assert result.body == {"id": "cached", "choices": []}
+    assert fakes["provider"].calls == []
+    assert cache.hits == [7]
+    assert fakes["accounting"].success_calls[0][3].status == "cache_hit"
+
+
+async def test_execute_cache_miss_stores_after_a_successful_completion():
+    completion = ProviderCompletion(
+        raw_body={"choices": [], "usage": {}},
+        usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+    )
+    provider = FakeProviderPort(response=completion)
+    cache = FakeCachePort()  # no seeded candidates -> guaranteed miss
+    use_case, fakes = _use_case(provider=provider, cache=cache)
+
+    result = await use_case.execute(
+        ChatCompletionRequest(model="fast", messages=[{"role": "user", "content": "hi"}]),
+        _cache_enabled_key(),
+    )
+
+    assert result.cache_status == "miss"
+    assert len(cache.stored) == 1
+    assert cache.stored[0]["alias"] == "fast"
+    assert cache.stored[0]["prompt_text"] == "hi"
+    assert fakes["accounting"].success_calls[0][3].cache == "miss"
+
+
+async def test_execute_cache_disabled_key_never_touches_embedding_or_cache_ports():
+    provider = FakeProviderPort(
+        response=ProviderCompletion(
+            raw_body={"choices": [], "usage": {}},
+            usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+        )
+    )
+    use_case, fakes = _use_case(provider=provider)  # default key: cache disabled
+
+    await use_case.execute(
+        ChatCompletionRequest(model="fast", messages=[{"role": "user", "content": "hi"}]),
+        _virtual_key(),
+    )
+
+    assert fakes["embedding"].calls == []
+    assert fakes["cache"].stored == []
+
+
+async def test_execute_upstream_error_never_stores_a_cache_entry():
+    provider = FakeProviderPort(error=UpstreamError("alpha", "boom", retryable=False))
+    cache = FakeCachePort()
+    use_case, fakes = _use_case(provider=provider, cache=cache)
+
+    with pytest.raises(UpstreamError):
+        await use_case.execute(
+            ChatCompletionRequest(model="fast", messages=[{"role": "user", "content": "hi"}]),
+            _cache_enabled_key(),
+        )
+
+    assert cache.stored == []
+
+
+async def test_execute_cache_lookup_embedding_failure_degrades_to_a_miss_not_a_crash():
+    """docs/decisions.md ADR-024: an embedding-model error on the cache's
+    *read* side must not fail a request that would otherwise succeed —
+    it degrades to ordinary cache-miss behavior."""
+    completion = ProviderCompletion(
+        raw_body={"choices": [], "usage": {}},
+        usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+    )
+    provider = FakeProviderPort(response=completion)
+    embedding = FakeEmbeddingPort(error=RuntimeError("embedding model exploded"))
+    cache = FakeCachePort()
+    use_case, fakes = _use_case(provider=provider, embedding=embedding, cache=cache)
+
+    result = await use_case.execute(
+        ChatCompletionRequest(model="fast", messages=[{"role": "user", "content": "hi"}]),
+        _cache_enabled_key(),
+    )
+
+    assert result.cache_status == "miss"
+    assert result.cache_lookup_failed is True
+    assert result.cache_lookup_attempted is False
+    assert fakes["provider"].calls  # still got a real answer
+    # No valid embedding was ever obtained, so there's nothing safe to store.
+    assert cache.stored == []
+
+
+async def test_execute_cache_lookup_postgres_failure_degrades_to_a_miss_not_a_crash():
+    completion = ProviderCompletion(
+        raw_body={"choices": [], "usage": {}},
+        usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+    )
+    provider = FakeProviderPort(response=completion)
+    cache = FakeCachePort(candidates_error=RuntimeError("postgres is down"))
+    use_case, fakes = _use_case(provider=provider, cache=cache)
+
+    result = await use_case.execute(
+        ChatCompletionRequest(model="fast", messages=[{"role": "user", "content": "hi"}]),
+        _cache_enabled_key(),
+    )
+
+    assert result.cache_status == "miss"
+    assert result.cache_lookup_failed is True
+    assert fakes["provider"].calls
+    assert cache.stored == []
+
+
+async def test_execute_auto_classifies_then_flows_through_retry_and_failover():
+    routing = FakeRoutingService(alias="smart", reason="auto: fake -> smart")
+    completion = ProviderCompletion(
+        raw_body={"choices": [], "usage": {}},
+        usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+    )
+    provider = FakeProviderPort(
+        responses=[UpstreamError("alpha", "down", retryable=False), completion]
+    )
+    virtual_key = _virtual_key(model_allowlist=("fast", "smart", "auto"))
+    use_case, fakes = _use_case(provider=provider, routing=routing)
+
+    result = await use_case.execute(
+        ChatCompletionRequest(model="auto", messages=[{"role": "user", "content": "hi"}]),
+        virtual_key,
+    )
+
+    assert routing.calls == ["hi"]
+    assert result.auto_alias == "smart"
+    assert result.route.is_fallback is True
+    assert result.route.header_value == "beta/beta-large"
+    assert "auto: fake -> smart" in fakes["accounting"].success_calls[0][3].route_reason

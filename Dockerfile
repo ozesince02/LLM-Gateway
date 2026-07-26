@@ -17,11 +17,21 @@ RUN uv sync --locked --no-dev --no-install-project
 COPY src ./src
 RUN uv sync --locked --no-dev
 
+# Bake the embedding model into the image at build time (docs/decisions.md
+# ADR-004/ADR-020): the running gateway must never depend on a model-hub
+# download at startup, or "fully offline demo" stops being true the moment
+# the demo network is unavailable. Cached in the image layer, downloaded once
+# per image build, not once per container start.
+ENV HF_HOME=/opt/hf-cache
+RUN .venv/bin/python -c \
+    "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
+
 FROM python:3.12-slim
 RUN useradd --create-home --uid 1000 prism
 WORKDIR /app
 
 COPY --from=builder /app/.venv /app/.venv
+COPY --from=builder --chown=prism:prism /opt/hf-cache /opt/hf-cache
 COPY --from=builder /app/src /app/src
 COPY data ./data
 COPY alembic ./alembic
@@ -30,6 +40,7 @@ COPY docker-entrypoint.sh ./
 RUN chmod +x docker-entrypoint.sh
 
 ENV PATH="/app/.venv/bin:${PATH}"
+ENV HF_HOME=/opt/hf-cache
 USER prism
 EXPOSE 8080
 

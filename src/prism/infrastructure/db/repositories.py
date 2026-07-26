@@ -20,15 +20,16 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from prism.domain.entities import RequestLogEntry, VirtualKey
+from prism.domain.entities import CacheEntry, RequestLogEntry, VirtualKey
 from prism.domain.value_objects import Cost, Usage
-from prism.infrastructure.db.models import RequestLogModel, VirtualKeyModel
-from prism.observability.metrics import ACCOUNTING_WRITE_FAILURES_TOTAL
+from prism.infrastructure.db.models import CacheEntryModel, RequestLogModel, VirtualKeyModel
+from prism.observability.metrics import ACCOUNTING_WRITE_FAILURES_TOTAL, CACHE_WRITE_FAILURES_TOTAL
 
 logger = logging.getLogger(__name__)
 
@@ -197,3 +198,80 @@ class PostgresAccountingRepository:
             )
             row = result.first()
             return float(row[0]) if row else 0.0
+
+
+def _cache_entry_domain(row: CacheEntryModel) -> CacheEntry:
+    return CacheEntry(
+        virtual_key=row.virtual_key,
+        alias=row.alias,
+        prompt_text=row.prompt_text,
+        embedding=tuple(row.embedding),
+        response_body=row.response_body,
+        hit_count=row.hit_count,
+        entry_id=row.id,
+        created_at=row.created_at,
+    )
+
+
+class PostgresCacheRepository:
+    """The `CachePort` implementation (docs/decisions.md ADR-020/ADR-021):
+    a plain per-`(virtual_key, alias)` fetch plus in-process cosine
+    similarity (`CacheDecisionService`, application layer) rather than a
+    `pgvector` index — see ADR-020 for why that's adequate at this cache's
+    scale, and the documented upgrade path if it ever isn't.
+
+    `store`/`record_hit` never raise, matching `AccountingPort`'s "adapter
+    owns its own I/O failures" contract (ADR-016) — a cache write is
+    non-critical bookkeeping on a request that already has a real answer."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
+        self._session_factory = session_factory
+
+    async def candidates(self, *, virtual_key: str, alias: str) -> list[CacheEntry]:
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(CacheEntryModel).where(
+                    CacheEntryModel.virtual_key == virtual_key,
+                    CacheEntryModel.alias == alias,
+                )
+            )
+            return [_cache_entry_domain(row) for row in result.scalars().all()]
+
+    async def store(
+        self,
+        *,
+        virtual_key: str,
+        alias: str,
+        prompt_text: str,
+        embedding: tuple[float, ...],
+        response_body: dict[str, Any],
+    ) -> None:
+        try:
+            async with self._session_factory() as session:
+                session.add(
+                    CacheEntryModel(
+                        virtual_key=virtual_key,
+                        alias=alias,
+                        prompt_text=prompt_text,
+                        embedding=list(embedding),
+                        response_body=response_body,
+                    )
+                )
+                await session.commit()
+        except Exception:
+            logger.exception(
+                "cache_write_failed virtual_key=%s alias=%s", virtual_key, alias
+            )
+            CACHE_WRITE_FAILURES_TOTAL.labels(path="store").inc()
+
+    async def record_hit(self, entry_id: int) -> None:
+        try:
+            async with self._session_factory() as session:
+                await session.execute(
+                    text("UPDATE cache_entries SET hit_count = hit_count + 1 WHERE id = :id"),
+                    {"id": entry_id},
+                )
+                await session.commit()
+        except Exception:
+            logger.exception("cache_hit_count_update_failed entry_id=%s", entry_id)
+            CACHE_WRITE_FAILURES_TOTAL.labels(path="record_hit").inc()

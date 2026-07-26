@@ -13,9 +13,10 @@ only infrastructure knows about persistence-format concerns.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, func
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, Numeric, String, func
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -88,6 +89,33 @@ class RequestLogModel(Base):
     route_reason: Mapped[str | None] = mapped_column(String, nullable=True)
     retries: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     latency_ms: Mapped[float] = mapped_column(Numeric(12, 3), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class CacheEntryModel(Base):
+    """One semantic-cache entry (docs/DATA_MODEL.md §Cache Entry;
+    docs/decisions.md ADR-020/ADR-021). `embedding` is a plain
+    `ARRAY(Float)`, not a `pgvector` column — ADR-020 documents why: this
+    cache is scoped per `(virtual_key, alias)`, so any one lookup's
+    candidate set is a handful of rows, not millions, and a full per-key
+    scan with in-process cosine similarity (`PostgresCacheRepository`) is
+    provably adequate at that scale. `alias` is the resolved *tier*
+    (`fast`/`smart`), not the physical provider/model that happened to
+    answer — see `CacheEntry`'s docstring for why."""
+
+    __tablename__ = "cache_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    virtual_key: Mapped[str] = mapped_column(
+        ForeignKey("virtual_keys.virtual_key"), nullable=False
+    )
+    alias: Mapped[str] = mapped_column(String, nullable=False)
+    prompt_text: Mapped[str] = mapped_column(String, nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(ARRAY(Float), nullable=False)
+    response_body: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    hit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

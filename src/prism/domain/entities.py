@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,3 +170,62 @@ class UsageRecord:
     prompt_tokens: int
     completion_tokens: int
     cache_hits: int
+
+
+@dataclass(frozen=True, slots=True)
+class UsageSummary:
+    """Aggregate spend/token totals for one virtual key over a window of
+    calendar-month periods (docs/API_CONTRACT.md §4). `period_from`/
+    `period_to` echo back the requested window verbatim (or the default
+    current-month window) — they are display fields, not query keys; the
+    actual summation happens over `usage_records` rows keyed by `period`
+    (see `repositories.PostgresAccountingRepository.usage_summary`)."""
+
+    virtual_key: str
+    period_from: str
+    period_to: str
+    requests: int
+    prompt_tokens: int
+    completion_tokens: int
+    cost_usd: float
+    cache_hits: int
+
+
+@dataclass(frozen=True, slots=True)
+class CacheStats:
+    """Hit/miss counts derived from `request_log.cache` (docs/API_CONTRACT.md
+    §6) — not from `cache_entries`, which only ever holds successful cache
+    candidates and has no row for a miss. `virtual_key` is `None` for the
+    overall, all-keys view."""
+
+    virtual_key: str | None
+    hits: int
+    misses: int
+
+    @property
+    def hit_rate(self) -> float:
+        total = self.hits + self.misses
+        return self.hits / total if total else 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class CacheEntry:
+    """One stored semantic-cache entry (docs/DATA_MODEL.md §Cache Entry;
+    docs/decisions.md ADR-020/ADR-021). Scoped per `(virtual_key, alias)` —
+    `alias` is the resolved *tier* (`fast`/`smart`), not the physical
+    provider/model that happened to answer, so the cache is shared across
+    whichever provider served the original response and across a literal
+    `fast` request and an `auto` request that classified to `fast`
+    (ADR-021). `prompt_text` is the last user message this entry was created
+    from (ADR-021's cache-key-scope decision) — stored alongside the
+    embedding purely for admin/debug readability, never used for matching
+    itself (that's `embedding` + `domain.cache.cosine_similarity`)."""
+
+    virtual_key: str
+    alias: str
+    prompt_text: str
+    embedding: tuple[float, ...]
+    response_body: dict[str, Any]
+    hit_count: int = 0
+    entry_id: int | None = None  # None until persisted; set by the repository
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))

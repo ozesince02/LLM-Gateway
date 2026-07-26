@@ -1,0 +1,40 @@
+{"id": "ex_fast_001", "tier": "simple", "note": "short factual", "prompt": "What is the capital of Japan?"}
+{"id": "ex_fast_002", "tier": "simple", "note": "short conversion", "prompt": "Convert 100 kilometers to miles."}
+{"id": "ex_fast_003", "tier": "simple", "note": "short writing", "prompt": "Write a one-line Slack message announcing the deploy is done."}
+{"id": "ex_fast_004", "tier": "simple", "note": "short definition", "prompt": "What does the HTTP status code 429 mean?"}
+{"id": "ex_fast_005", "tier": "simple", "note": "short translation", "prompt": "Translate 'thank you very much' into French."}
+{"id": "ex_fast_006", "tier": "simple", "note": "short arithmetic", "prompt": "Is 84 divisible by 6?"}
+{"id": "ex_fast_007", "tier": "simple", "note": "short extraction", "prompt": "Extract the phone number from this text: 'Call support at 555-0192 anytime.'"}
+{"id": "ex_fast_008", "tier": "simple", "note": "short factual", "prompt": "What year did the first iPhone release?"}
+{"id": "ex_fast_009", "tier": "simple", "note": "short rewrite", "prompt": "Rewrite this sentence to be more formal: 'hey can u send that file over'"}
+{"id": "ex_fast_010", "tier": "simple", "note": "short factual", "prompt": "What's the plural of 'octopus'?"}
+{"id": "ex_fast_011", "tier": "simple", "note": "short definition", "prompt": "What does 'idempotent' mean in one sentence?"}
+{"id": "ex_fast_012", "tier": "simple", "note": "short conversion", "prompt": "Convert 3pm PST to EST."}
+{"id": "ex_fast_013", "tier": "simple", "note": "short arithmetic", "prompt": "What is 15% of 200?"}
+{"id": "ex_fast_014", "tier": "simple", "note": "short factual", "prompt": "What is the boiling point of water in Fahrenheit?"}
+{"id": "ex_fast_015", "tier": "simple", "note": "short translation", "prompt": "How do you say 'good night' in Italian?"}
+{"id": "ex_fast_016", "tier": "simple", "note": "short lookup", "prompt": "What does the acronym 'DNS' stand for?"}
+{"id": "ex_fast_017", "tier": "simple", "note": "trap: long input, trivial lookup", "prompt": "Here is a list of team members and their favorite lunch spots: Alice - Thai place, Bob - sushi bar, Carla - the deli, Dev - food truck, Elena - pizza place, Farid - salad bar, Gita - noodle shop, Hassan - burger joint, Ivy - taco stand, Jun - bakery. Where does Carla usually get lunch?"}
+{"id": "ex_fast_018", "tier": "simple", "note": "trap: long input, trivial counting", "prompt": "Below is a list of order IDs and their statuses: ORD-101 shipped, ORD-102 pending, ORD-103 shipped, ORD-104 cancelled, ORD-105 pending, ORD-106 shipped, ORD-107 pending, ORD-108 cancelled, ORD-109 shipped, ORD-110 pending. How many orders are cancelled?"}
+{"id": "ex_fast_019", "tier": "simple", "note": "trap: long input, trivial lookup", "prompt": "Here's a changelog: v1.0 initial release, v1.1 bug fixes, v1.2 added dark mode, v1.3 performance improvements, v1.4 added export feature, v1.5 security patch, v1.6 UI refresh, v1.7 added notifications, v1.8 bug fixes, v1.9 added search. Which version added dark mode?"}
+{"id": "ex_fast_020", "tier": "simple", "note": "trap: long input, trivial extraction", "prompt": "The following is a shipping manifest: Box 1 contains books (4kg), Box 2 contains electronics (2kg), Box 3 contains clothing (3kg), Box 4 contains kitchenware (6kg), Box 5 contains toys (1kg), Box 6 contains books (5kg). What is the total weight of boxes containing books?"}
+{"id": "ex_smart_001", "tier": "complex", "note": "trap: short but classic proof", "prompt": "Prove that there are infinitely many prime numbers."}
+{"id": "ex_smart_002", "tier": "complex", "note": "systems reasoning", "prompt": "Why might increasing database connection pool size make an application slower under high concurrency? Give two mechanisms."}
+{"id": "ex_smart_003", "tier": "complex", "note": "trap: short but multi-step estimation", "prompt": "Estimate the number of golf balls that would fit inside a school bus. Show your reasoning."}
+{"id": "ex_smart_004", "tier": "complex", "note": "design task", "prompt": "Design a URL shortener service. Discuss the data model and how you'd handle collisions."}
+{"id": "ex_smart_005", "tier": "complex", "note": "comparison and recommendation", "prompt": "Compare optimistic locking and pessimistic locking for a high-contention inventory system, and recommend one."}
+{"id": "ex_smart_006", "tier": "complex", "note": "hard algorithm with explanation", "prompt": "Write an algorithm to find the median of two sorted arrays in O(log(min(m,n))) time and explain why it works."}
+{"id": "ex_smart_007", "tier": "complex", "note": "deep distributed-systems reasoning", "prompt": "Explain why a leader-follower replication setup can serve stale reads, and describe two ways to mitigate it."}
+{"id": "ex_smart_008", "tier": "complex", "note": "complex planning task", "prompt": "Draft a rollback plan for a database schema migration that adds a NOT NULL column to a table with 10 million rows."}
+{"id": "ex_smart_009", "tier": "complex", "note": "trap: shortish but expert debugging", "prompt": "Our checkout conversion rate dropped 15% right after a CDN migration. List the most likely root causes in order of likelihood and how you'd investigate each."}
+{"id": "ex_smart_010", "tier": "complex", "note": "trap: short but requires a proof", "prompt": "Prove or disprove: the product of any three consecutive integers is divisible by 6."}
+{"id": "ex_smart_011", "tier": "complex", "note": "deep systems reasoning", "prompt": "Explain the CAP theorem and give a concrete example of a system that chooses availability over consistency."}
+{"id": "ex_smart_012", "tier": "complex", "note": "complex design task", "prompt": "Design a rate limiter that must work correctly across multiple gateway instances without a shared cache being a single point of failure."}
+{"id": "ex_smart_013", "tier": "complex", "note": "deep reasoning with a named law", "prompt": "Why does adding more servers to a distributed system sometimes decrease overall throughput? Explain using Amdahl's law."}
+{"id": "ex_smart_014", "tier": "complex", "note": "expert debugging walkthrough", "prompt": "Walk through how you would debug a memory leak in a long-running Node.js service running in production."}
+{"id": "ex_smart_015", "tier": "complex", "note": "complex comparison and recommendation", "prompt": "Compare event-driven architecture with request-response architecture for an order fulfillment system and justify a recommendation."}
+{"id": "ex_smart_016", "tier": "complex", "note": "trap: short but classic proof", "prompt": "Prove that a binary search tree's in-order traversal always produces a sorted sequence."}
+{"id": "ex_smart_017", "tier": "complex", "note": "deep systems trade-off reasoning", "prompt": "What are the trade-offs between synchronous and asynchronous replication in a relational database, especially during a primary failover?"}
+{"id": "ex_smart_018", "tier": "complex", "note": "deep reasoning about a data structure", "prompt": "Explain how a Bloom filter can produce false positives but not false negatives, and why that asymmetry is acceptable in practice."}
+{"id": "ex_smart_019", "tier": "complex", "note": "trap: short but requires a proof", "prompt": "Prove that the square root of 3 is irrational."}
+{"id": "ex_smart_020", "tier": "complex", "note": "trap: short but deep protocol reasoning", "prompt": "Why is TCP generally slower than UDP, and in what scenarios would you still choose TCP anyway?"}

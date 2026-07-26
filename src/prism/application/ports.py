@@ -10,7 +10,7 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from prism.domain.entities import Provider, RequestLogEntry, VirtualKey
+from prism.domain.entities import CacheEntry, Provider, RequestLogEntry, VirtualKey
 from prism.domain.value_objects import Cost, Usage
 
 
@@ -164,4 +164,52 @@ class AccountingPort(Protocol):
         (docs/decisions.md ADR-015) so a gateway restart combined with a
         cold/flushed Redis can't silently reset a near-exhausted key's
         fast-path counter to 0."""
+        ...
+
+
+class EmbeddingPort(Protocol):
+    async def embed(self, text: str) -> tuple[float, ...]:
+        """Returns a dense embedding vector for `text`. Backed by a local
+        model (docs/decisions.md ADR-004) whose inference is CPU-bound and
+        synchronous — implementations must offload the actual call via
+        `loop.run_in_executor` so it never blocks the event loop handling
+        other requests (docs/decisions.md ADR-001)."""
+        ...
+
+
+class CachePort(Protocol):
+    """Split into I/O (`candidates`/`store`/`record_hit`) with the actual
+    hit/miss decision left to `application.cache_decision.CacheDecisionService`
+    on purpose: "cache decision" is one of the flows
+    PRISM_PROBLEM_STATEMENT.md §Technical Requirements explicitly requires be
+    unit-testable without I/O, which only holds if the comparison logic lives
+    outside whatever fetches rows from Postgres (docs/decisions.md ADR-020)."""
+
+    async def candidates(self, *, virtual_key: str, alias: str) -> list[CacheEntry]:
+        """Every stored entry for this `(virtual_key, alias)` pair — no
+        similarity comparison here, just the raw fetch. Scoped per key at the
+        query level (never a caller-supplied filter applied after the fact)
+        so a cache hit can never cross a tenant boundary
+        (PRISM_PROBLEM_STATEMENT.md §Avoid These Mistakes)."""
+        ...
+
+    async def store(
+        self,
+        *,
+        virtual_key: str,
+        alias: str,
+        prompt_text: str,
+        embedding: tuple[float, ...],
+        response_body: dict[str, Any],
+    ) -> None:
+        """Persists a new cache entry after a successful (never an error)
+        completion. Best-effort: never raises, same "adapter owns its own
+        I/O failures" pattern `AccountingPort` already uses (ADR-016) — a
+        cache write failing is not a reason to fail a request that already
+        has a real answer."""
+        ...
+
+    async def record_hit(self, entry_id: int) -> None:
+        """Increments the matched entry's `hit_count`. Best-effort, never
+        raises — same reasoning as `store`."""
         ...
