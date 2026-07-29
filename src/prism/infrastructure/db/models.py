@@ -24,11 +24,31 @@ class Base(DeclarativeBase):
     pass
 
 
+class AccountModel(Base):
+    """A self-service dashboard user (docs/decisions.md ADR-026, Milestone
+    5) — not part of the original Must Have data model. Owns zero or more
+    `VirtualKeyModel` rows via `VirtualKeyModel.account_id`."""
+
+    __tablename__ = "accounts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String, unique=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class VirtualKeyModel(Base):
     """A synced projection of data/seed_keys.json (docs/decisions.md: Virtual
     Key Storage decision) — seed_keys.json remains the source of truth,
     upserted here at startup so usage_records/request_log get real foreign
-    keys instead of an unenforced string column."""
+    keys instead of an unenforced string column.
+
+    `account_id` (ADR-026, Milestone 5) is `NULL` for every seeded tenant
+    upserted from seed_keys.json — only keys created via `/register` or
+    `/dashboard/keys` ever set it, which is what lets dashboard queries scope
+    to "this account's own keys" with a plain `WHERE` filter."""
 
     __tablename__ = "virtual_keys"
 
@@ -40,6 +60,9 @@ class VirtualKeyModel(Base):
     cache_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     cache_threshold: Mapped[float | None] = mapped_column(Numeric(5, 4), nullable=True)
     status: Mapped[str] = mapped_column(String, nullable=False, default="active")
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("accounts.id"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

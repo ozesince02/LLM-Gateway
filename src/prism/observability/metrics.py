@@ -128,3 +128,30 @@ CACHE_WRITE_FAILURES_TOTAL = Counter(
     "not an accounting write.",
     ["path"],  # "store" | "record_hit"
 )
+
+ADMIN_API_REQUESTS_TOTAL = Counter(
+    "prism_admin_api_requests_total",
+    "Requests to the read-only admin/dashboard reporting endpoints "
+    "(docs/decisions.md ADR-025), by logical endpoint name — these have no "
+    "existing coverage the way prism_requests_total{route} covers the data "
+    "plane, since admin routes aren't wrapped by the same request-logging "
+    "middleware path.",
+    ["endpoint"],
+)
+
+ACCOUNT_REGISTRATIONS_TOTAL = Counter(
+    "prism_account_registrations_total",
+    "Self-service account registrations completed (docs/decisions.md "
+    "ADR-026), by outcome — lets a reviewer see registration volume and the "
+    "duplicate-email rejection rate on the same /metrics surface as "
+    "everything else.",
+    ["outcome"],  # "created" | "duplicate_email"
+)
+
+VIRTUAL_KEY_CREATED_TOTAL = Counter(
+    "prism_virtual_key_created_total",
+    "Virtual keys created at runtime (docs/decisions.md ADR-026) — "
+    "distinct from the four keys upserted from data/seed_keys.json at "
+    "startup, which this counter does not include.",
+    ["source"],  # "registration" | "dashboard" | "rotate"
+)

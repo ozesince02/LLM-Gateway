@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Prism — Dashboard{% endblock %}
+{% set active_page = "dashboard" %}
+{% block content %}
+<div class="wrap" style="padding:0;">
+  <div class="dash-shell">
+    <aside class="dash-side">
+      <div class="who">{{ account.email }}<small>{{ keys|length }} key{{ "s" if keys|length != 1 else "" }}</small></div>
+      <nav class="dash-nav">
+        <a class="active" href="#overview"><svg viewBox="0 0 24 24"><use href="#i-overview"/></svg>Overview</a>
+        <a href="#keys"><svg viewBox="0 0 24 24"><use href="#i-key"/></svg>API keys</a>
+        <a href="#cache"><svg viewBox="0 0 24 24"><use href="#i-cache"/></svg>Semantic cache</a>
+        <a href="#logs"><svg viewBox="0 0 24 24"><use href="#i-list"/></svg>Request logs</a>
+      </nav>
+    </aside>
+
+    <main class="dash-main">
+      <div class="dash-top" id="overview">
+        <h1>Welcome back</h1>
+        <form method="post" action="/dashboard/keys">
+          <button class="btn btn-primary btn-sm" type="submit">+ New virtual key</button>
+        </form>
+      </div>
+
+      <div class="dash-stats" id="dash-stats">
+        <div class="sketch stat-card"><div class="lbl">Requests this month</div><div class="val" id="stat-requests">{{ total_requests }}</div></div>
+        <div class="sketch stat-card"><div class="lbl">Cache hit rate</div><div class="val good" id="stat-hit-rate">{{ "%.0f"|format(cache_stats.hit_rate * 100) }}%</div></div>
+        <div class="sketch stat-card"><div class="lbl">Spend this month</div><div class="val" id="stat-spend">${{ "%.4f"|format(total_spend) }}</div></div>
+        <div class="sketch stat-card"><div class="lbl">Active keys</div><div class="val">{{ keys|selectattr("status", "equalto", "active")|list|length }}</div></div>
+      </div>
+
+      <div class="sketch card" style="margin-bottom:20px;" id="keys">
+        <h3>API keys</h3>
+        <table class="keys-tbl">
+          <tr><th>Key</th><th>Allowlist</th><th>Budget used</th><th>Status</th><th></th></tr>
+          {% for key in keys %}
+          {% set usage = usage_by_key.get(key.virtual_key) %}
+          {% set pct = ((usage.cost_usd / key.monthly_budget_usd * 100) if usage and key.monthly_budget_usd else 0) %}
+          <tr>
+            <td class="mono">{{ key.virtual_key }}</td>
+            <td>{% for m in key.model_allowlist %}<span class="badge">{{ m }}</span>{% endfor %}</td>
+            <td><div class="budget-bar"><div class="budget-fill {% if pct >= 75 %}warn{% endif %}" style="width:{{ [pct, 100]|min }}%"></div></div></td>
+            <td><span class="dot {{ 'on' if key.status == 'active' else 'off' }}"></span>{{ key.status }}</td>
+            <td>
+              {% if key.status == "active" %}
+              <form method="post" action="/dashboard/keys/{{ key.virtual_key }}/rotate" style="display:inline;">
+                <button class="btn btn-ghost btn-sm" type="submit">Rotate</button>
+              </form>
+              <form method="post" action="/dashboard/keys/{{ key.virtual_key }}/disable" style="display:inline;">
+                <button class="btn btn-ghost btn-sm" type="submit">Disable</button>
+              </form>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </table>
+      </div>
+
+      <div class="dash-row">
+        <div class="sketch card" id="logs">
+          <h3>Recent requests <button class="btn btn-ghost btn-sm" onclick="refreshDashboard()">Refresh</button></h3>
+          <ul class="log-list" id="log-list">
+            {% for entry in logs %}
+            <li>
+              <span>{{ entry.requested_model }} &rarr; {{ entry.resolved_provider or "cache" }}</span>
+              <span class="tag {{ entry.status }}">{{ entry.status }}</span>
+              <span class="mono" style="color:var(--ink-soft)">{{ "%.0f"|format(entry.latency_ms) }}ms</span>
+            </li>
+            {% else %}
+            <li>No requests yet — send one with a key above and refresh.</li>
+            {% endfor %}
+          </ul>
+        </div>
+        <div class="sketch card" id="cache">
+          <h3>Cache savings</h3>
+          <div class="cache-ring">
+            <div class="ring-num">{{ "%.0f"|format(cache_stats.hit_rate * 100) }}%</div>
+            <div style="font-size:14px; color:var(--ink-soft)">of your requests served from cache — <strong style="color:var(--ink)">{{ cache_stats.hits }}</strong> hits, <strong style="color:var(--ink)">{{ cache_stats.misses }}</strong> misses.</div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<script>
+async function refreshDashboard() {
+  const res = await fetch("/dashboard/refresh");
+  if (!res.ok) return;
+  const data = await res.json();
+  document.getElementById("stat-requests").textContent = data.total_requests;
+  document.getElementById("stat-spend").textContent = "$" + data.total_spend.toFixed(4);
+  document.getElementById("stat-hit-rate").textContent = Math.round(data.cache_hit_rate * 100) + "%";
+  const list = document.getElementById("log-list");
+  list.innerHTML = "";
+  if (data.recent_requests.length === 0) {
+    const li = document.createElement("li");
+    li.textContent = "No requests yet — send one with a key above and refresh.";
+    list.appendChild(li);
+  }
+  data.recent_requests.forEach(entry => {
+    const li = document.createElement("li");
+    li.innerHTML = `<span>${entry.requested_model} &rarr; ${entry.resolved_provider || "cache"}</span>` +
+      `<span class="tag ${entry.status}">${entry.status}</span>` +
+      `<span class="mono" style="color:var(--ink-soft)">${Math.round(entry.latency_ms)}ms</span>`;
+    list.appendChild(li);
+  });
+}
+</script>
+{% endblock %}

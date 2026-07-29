@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Prism — Get your API key{% endblock %}
+{% block content %}
+<div class="wrap auth-shell">
+  <h1>Get your API key</h1>
+  <p class="sub">One account, one starter virtual key — ready to use immediately.</p>
+  <div class="sketch auth-card">
+    {% if error == "duplicate_email" %}
+      <div class="form-error">An account already exists for that email — <a href="/login">sign in</a> instead.</div>
+    {% elif error == "weak_password" %}
+      <div class="form-error">Password must be at least 8 characters.</div>
+    {% endif %}
+    <form method="post" action="/auth/register">
+      <div class="field">
+        <label for="email">Email</label>
+        <input type="email" id="email" name="email" required>
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input type="password" id="password" name="password" minlength="8" required>
+      </div>
+      <button class="btn btn-primary" type="submit" style="width:100%; justify-content:center;">Create account &amp; get key</button>
+    </form>
+  </div>
+  <p class="pricing-note" style="padding-bottom:0; margin-top:16px;">Already have an account? <a href="/login">Sign in</a>.</p>
+</div>
+{% endblock %}

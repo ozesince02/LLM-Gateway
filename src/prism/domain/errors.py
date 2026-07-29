@@ -85,3 +85,12 @@ class BudgetExceededError(PrismError):
         super().__init__(
             f"Monthly budget of ${monthly_budget_usd:.2f} exhausted for key {virtual_key!r}."
         )
+
+
+class DuplicateEmailError(PrismError):
+    """Self-service registration (docs/decisions.md ADR-026) attempted with an
+    email already tied to an existing `Account`."""
+
+    def __init__(self, email: str):
+        self.email = email
+        super().__init__(f"An account already exists for {email!r}.")

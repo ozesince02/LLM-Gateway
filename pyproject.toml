@@ -18,6 +18,16 @@ dependencies = [
     # transformers/numpy transitively; a real, deliberate increase in
     # image size and build time, not an accident.
     "sentence-transformers>=3.0",
+    # UI expansion: Jinja2 templates
+    # for the marketing site/dashboard/console, bcrypt for self-service
+    # account passwords, itsdangerous for the signed session cookie
+    # (Starlette's SessionMiddleware).
+    "jinja2>=3.1",
+    "bcrypt>=4.0",
+    "itsdangerous>=2.2",
+    # Required by FastAPI/Starlette to parse `Form(...)` bodies — the
+    # register/login/admin-login HTML forms.
+    "python-multipart>=0.0.9",
 ]
 
 [dependency-groups]

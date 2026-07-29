@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Prism — Route smart. Cache smarter.{% endblock %}
+{% set active_page = "landing" %}
+{% block content %}
+<div class="wrap hero">
+  <div class="hero-grid">
+    <div class="hero-copy">
+      <span class="eyebrow">// AI-native gateway</span>
+      <h1>Route smart.<br>Cache <span class="hl">smarter.</span></h1>
+      <p class="sub">One OpenAI-compatible endpoint in front of every model you use. Prism judges each prompt, sends it to the model tier it deserves, and answers repeats from cache — before you pay for the same tokens twice.</p>
+      <div class="hero-ctas">
+        <a class="btn btn-primary" href="/register">Get your API key <svg width="16" height="16" viewBox="0 0 60 16"><use href="#i-arrow"/></svg></a>
+        <a class="btn btn-ghost" href="/docs">Read the docs</a>
+      </div>
+    </div>
+    <div class="sketch diagram">
+      <div class="diagram-title">// what happens to your request</div>
+      <div class="flow">
+        <div class="flow-node client">Your app sends a prompt</div>
+        <div class="flow-arrow"><svg viewBox="0 0 16 28"><use href="#i-arrow-down"/></svg><span class="flow-cap">seen this before?</span></div>
+        <div class="flow-branch">
+          <div class="flow-node cache">Yes — cached answer, $0, instant</div>
+          <div class="flow-or">— no —</div>
+          <div class="flow-node">Prism checks how hard it is</div>
+        </div>
+        <div class="flow-arrow"><svg viewBox="0 0 16 28"><use href="#i-arrow-down"/></svg><span class="flow-cap">how hard is it?</span></div>
+        <div class="flow-branch two">
+          <div class="flow-node cool">Simple<br>&rarr; fast tier</div>
+          <div class="flow-node hot">Needs reasoning<br>&rarr; smart tier</div>
+        </div>
+        <div class="flow-arrow"><svg viewBox="0 0 16 28"><use href="#i-arrow-down"/></svg></div>
+        <div class="flow-node final">Answer streams back to your app</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="wrap">
+  <div class="feature-grid">
+    <div class="sketch feature-card">
+      <svg class="icon" viewBox="0 0 24 24" style="color:var(--coral)"><use href="#i-bolt"/></svg>
+      <h3>Difficulty routing</h3>
+      <p>Every prompt gets judged, not guessed — cheap model for the easy ones, strong model when it matters.</p>
+    </div>
+    <div class="sketch feature-card">
+      <svg class="icon" viewBox="0 0 24 24" style="color:var(--blue)"><use href="#i-cache"/></svg>
+      <h3>Semantic cache</h3>
+      <p>Matches meaning, not strings. Ask it differently, still get the free answer.</p>
+    </div>
+    <div class="sketch feature-card">
+      <svg class="icon" viewBox="0 0 24 24" style="color:var(--green)"><use href="#i-shield"/></svg>
+      <h3>Budgets &amp; limits</h3>
+      <p>Per-team caps on spend and rate — enforced before a single token is spent.</p>
+    </div>
+    <div class="sketch feature-card">
+      <svg class="icon" viewBox="0 0 24 24" style="color:var(--ink)"><use href="#i-swap"/></svg>
+      <h3>Automatic failover</h3>
+      <p>Provider hiccups get rerouted mid-flight. Your app never notices.</p>
+    </div>
+  </div>
+
+  <div class="stats-row">
+    <div class="sticky"><span class="big">1</span><span class="lbl">endpoint,<br>every model</span></div>
+    <div class="sticky"><span class="big">0ms</span><span class="lbl">buffered<br>streaming</span></div>
+    <div class="sticky"><span class="big">$0</span><span class="lbl">on a<br>cache hit</span></div>
+    <div class="sticky"><span class="big">100%</span><span class="lbl">keys stay<br>server-side</span></div>
+  </div>
+</div>
+{% endblock %}

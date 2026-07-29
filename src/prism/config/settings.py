@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     admin_token: str = "dev-admin-token"
+    # Signs the self-service account/admin session cookie (Starlette
+    # SessionMiddleware, docs/decisions.md ADR-026) — distinct from
+    # admin_token, which is the admin plane's own bearer secret.
+    session_secret_key: str = "dev-session-secret-key"
 
     model_pricing_path: Path = Path("data/model_pricing.json")
     seed_keys_path: Path = Path("data/seed_keys.json")

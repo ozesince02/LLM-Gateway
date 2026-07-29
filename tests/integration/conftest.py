@@ -14,9 +14,10 @@ from contextlib import asynccontextmanager
 
 import pytest
 from fastapi import FastAPI
+from fastapi.templating import Jinja2Templates
 from fastapi.testclient import TestClient
 
-from prism.api.app import create_app
+from prism.api.app import TEMPLATES_DIR, create_app
 from prism.api.deps import get_use_case
 from prism.application.cache_decision import CacheDecisionService
 from prism.application.chat_completion import ChatCompletionUseCase
@@ -27,6 +28,7 @@ from prism.config.settings import get_settings
 from prism.domain.value_objects import Usage
 from tests.fakes import (
     FakeAccountingPort,
+    FakeAccountRepository,
     FakeBudgetPort,
     FakeCachePort,
     FakeEmbeddingPort,
@@ -59,6 +61,13 @@ async def _test_lifespan(app: FastAPI):
     app.state.settings = settings
     app.state.gateway_config = gateway_config
     app.state.virtual_keys = virtual_keys
+    # Static, no per-test data — the `client` fixture below attaches the
+    # per-test fake account_repo/accounting_repo directly onto app.state,
+    # since some routes (docs/decisions.md ADR-026) call
+    # get_account_repo(request)/get_optional_account(request) as plain
+    # functions rather than through FastAPI's Depends(...) mechanism, so a
+    # dependency_overrides entry alone wouldn't reach them.
+    app.state.templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     yield
 
 
@@ -123,6 +132,11 @@ def fake_routing() -> FakeRoutingService:
 
 
 @pytest.fixture
+def fake_account_repo() -> FakeAccountRepository:
+    return FakeAccountRepository()
+
+
+@pytest.fixture
 def client(
     fake_provider,
     fake_rate_limiter,
@@ -131,6 +145,7 @@ def client(
     fake_embedding,
     fake_cache,
     fake_routing,
+    fake_account_repo,
 ):
     test_app = create_app(lifespan_fn=_test_lifespan)
     with TestClient(test_app) as test_client:
@@ -147,5 +162,11 @@ def client(
             fake_routing,
         )
         test_app.dependency_overrides[get_use_case] = lambda: fake_use_case
+        # docs/decisions.md ADR-026: account_repo/accounting_repo are read
+        # directly off app.state (see _test_lifespan's docstring above) by
+        # both Depends(...)-injected and plain-function-call routes, so they
+        # go on app.state directly rather than through dependency_overrides.
+        test_app.state.account_repo = fake_account_repo
+        test_app.state.accounting_repo = fake_accounting
         yield test_client
         test_app.dependency_overrides.clear()

@@ -7,8 +7,13 @@ FastAPI app agree on what "rejected" looks like.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from prism.application.ports import ProviderCompletion, ProviderStreamChunk
 from prism.application.routing_service import RoutingDecision
+from prism.domain.entities import Account, CacheStats, VirtualKey
+from prism.domain.errors import DuplicateEmailError
+from prism.infrastructure.db.account_repository import generate_virtual_key
 
 
 class FakeProviderPort:
@@ -112,6 +117,38 @@ class FakeAccountingPort:
     async def get_current_spend(self, virtual_key: str, period: str) -> float:
         return 0.0
 
+    # ---- Admin/dashboard reporting (docs/decisions.md ADR-025) ----
+    # Not part of the real `AccountingPort` protocol; added here purely so
+    # tests can seed a fake usage/logs picture without real Postgres.
+
+    def seed_usage(self, *usage_summaries) -> None:
+        self._usage_summaries = list(usage_summaries)
+
+    def seed_logs(self, *entries) -> None:
+        self._request_logs = list(entries)
+
+    async def usage_summary(self, *, virtual_keys, period_from, period_to):
+        summaries = getattr(self, "_usage_summaries", [])
+        if virtual_keys is None:
+            return list(summaries)
+        by_key = {s.virtual_key: s for s in summaries}
+        return [by_key[k] for k in virtual_keys if k in by_key]
+
+    async def list_request_logs(self, *, virtual_keys, limit):
+        logs = getattr(self, "_request_logs", [])
+        if virtual_keys is not None:
+            logs = [entry for entry in logs if entry.virtual_key in virtual_keys]
+        return logs[:limit]
+
+    async def cache_stats(self, *, virtual_keys):
+        logs = getattr(self, "_request_logs", [])
+        if virtual_keys is not None:
+            logs = [entry for entry in logs if entry.virtual_key in virtual_keys]
+        hits = sum(1 for entry in logs if entry.cache == "hit")
+        misses = sum(1 for entry in logs if entry.cache == "miss")
+        label = virtual_keys[0] if virtual_keys is not None and len(virtual_keys) == 1 else None
+        return CacheStats(virtual_key=label, hits=hits, misses=misses)
+
 
 class FakeEmbeddingPort:
     """Returns a fixed, configurable vector regardless of input text — tests
@@ -182,3 +219,70 @@ class FakeRoutingService:
     async def classify(self, prompt: str) -> RoutingDecision:
         self.calls.append(prompt)
         return RoutingDecision(alias=self._alias, reason=self._reason)
+
+
+class FakeAccountRepository:
+    """In-memory `AccountRepository` (docs/decisions.md ADR-026) — same
+    ownership/duplicate-email/rotate-disable semantics as
+    `PostgresAccountRepository`, no real Postgres required for router-level
+    tests."""
+
+    def __init__(self):
+        self._accounts_by_email: dict[str, Account] = {}
+        self._accounts_by_id: dict[int, Account] = {}
+        self._next_id = 1
+        self._keys: dict[str, VirtualKey] = {}
+
+    async def create_account(self, *, email: str, password_hash: str) -> Account:
+        if email in self._accounts_by_email:
+            raise DuplicateEmailError(email)
+        account = Account(id=self._next_id, email=email, password_hash=password_hash)
+        self._next_id += 1
+        self._accounts_by_email[email] = account
+        self._accounts_by_id[account.id] = account
+        return account
+
+    async def get_account_by_email(self, email: str) -> Account | None:
+        return self._accounts_by_email.get(email)
+
+    async def get_account_by_id(self, account_id: int) -> Account | None:
+        return self._accounts_by_id.get(account_id)
+
+    async def create_virtual_key_for_account(
+        self, *, account_id: int, key: VirtualKey
+    ) -> VirtualKey:
+        self._keys[key.virtual_key] = key
+        return key
+
+    async def list_keys_for_account(self, account_id: int) -> list[VirtualKey]:
+        return [k for k in self._keys.values() if k.account_id == account_id]
+
+    async def get_owned_key(self, *, account_id: int, virtual_key: str) -> VirtualKey | None:
+        key = self._keys.get(virtual_key)
+        return key if key is not None and key.account_id == account_id else None
+
+    async def disable_key(self, *, account_id: int, virtual_key: str) -> bool:
+        key = await self.get_owned_key(account_id=account_id, virtual_key=virtual_key)
+        if key is None:
+            return False
+        self._keys[virtual_key] = replace(key, status="disabled")
+        return True
+
+    async def rotate_key(self, *, account_id: int, virtual_key: str) -> VirtualKey | None:
+        old = await self.get_owned_key(account_id=account_id, virtual_key=virtual_key)
+        if old is None:
+            return None
+        await self.disable_key(account_id=account_id, virtual_key=virtual_key)
+        new_key = VirtualKey(
+            virtual_key=generate_virtual_key(old.team),
+            team=old.team,
+            monthly_budget_usd=old.monthly_budget_usd,
+            rate_limit=old.rate_limit,
+            model_allowlist=old.model_allowlist,
+            semantic_cache=old.semantic_cache,
+            account_id=account_id,
+        )
+        return await self.create_virtual_key_for_account(account_id=account_id, key=new_key)
+
+    async def list_all_self_service_keys(self) -> list[VirtualKey]:
+        return list(self._keys.values())

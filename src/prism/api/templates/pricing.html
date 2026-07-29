@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Prism — Pricing{% endblock %}
+{% set active_page = "pricing" %}
+{% block content %}
+<div class="wrap">
+  <div class="pricing-head">
+    <span class="eyebrow">// beta pricing sketch</span>
+    <h1>Pay for tokens.<br>Not for thinking about tokens.</h1>
+  </div>
+
+  <div class="pricing-grid">
+    <div class="sketch price-card" style="transform:var(--card-1)">
+      <h3>Hobby</h3>
+      <div class="price">$0<span> /mo</span></div>
+      <ul class="price-list">
+        <li>1+ virtual keys, self-service</li>
+        <li>Fast + smart aliases</li>
+        <li>Small monthly budget, generous for testing</li>
+        <li>Shared mock providers</li>
+      </ul>
+      <a class="btn btn-ghost" style="width:100%; justify-content:center;" href="/register">Start free</a>
+    </div>
+    <div class="sketch price-card" style="transform:var(--card-2)">
+      <div class="stamp">coming soon</div>
+      <h3>Team</h3>
+      <div class="price">$29<span> /mo</span></div>
+      <ul class="price-list">
+        <li>Higher budgets per key</li>
+        <li>Semantic cache tuning</li>
+        <li>Usage &amp; cost dashboard</li>
+        <li>Priority support</li>
+      </ul>
+      <button class="btn btn-ghost" style="width:100%; justify-content:center;" disabled>Notify me</button>
+    </div>
+    <div class="sketch price-card" style="transform:var(--card-3)">
+      <div class="stamp">coming soon</div>
+      <h3>Scale</h3>
+      <div class="price">talk<span> to us</span></div>
+      <ul class="price-list">
+        <li>Dedicated provider pool</li>
+        <li>SSO &amp; audit logs</li>
+        <li>Custom routing models</li>
+        <li>Priority support</li>
+      </ul>
+      <button class="btn btn-ghost" style="width:100%; justify-content:center;" disabled>Notify me</button>
+    </div>
+  </div>
+  <p class="pricing-note">Every self-service key gets the Hobby tier's limits today, regardless of which card you're reading — billing enforcement for Team/Scale is on the roadmap, not wired up yet.</p>
+</div>
+{% endblock %}

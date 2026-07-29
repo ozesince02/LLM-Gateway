@@ -23,8 +23,12 @@ RUN uv sync --locked --no-dev
 # the demo network is unavailable. Cached in the image layer, downloaded once
 # per image build, not once per container start.
 ENV HF_HOME=/opt/hf-cache
+# Must match Settings.embedding_model_name's default (src/prism/config/settings.py) —
+# baking a different model here silently defeats the "no model-hub network
+# access at runtime" guarantee ADR-004/ADR-020 claim, since the app would
+# fall back to downloading its actual configured model at startup instead.
 RUN .venv/bin/python -c \
-    "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
+    "from sentence_transformers import SentenceTransformer; SentenceTransformer('paraphrase-MiniLM-L6-v2')"
 
 FROM python:3.12-slim
 RUN useradd --create-home --uid 1000 prism

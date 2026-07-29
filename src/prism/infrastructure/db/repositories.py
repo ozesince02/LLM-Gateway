@@ -22,13 +22,18 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from prism.domain.entities import CacheEntry, RequestLogEntry, VirtualKey
+from prism.domain.entities import CacheEntry, CacheStats, RequestLogEntry, UsageSummary, VirtualKey
 from prism.domain.value_objects import Cost, Usage
-from prism.infrastructure.db.models import CacheEntryModel, RequestLogModel, VirtualKeyModel
+from prism.infrastructure.db.models import (
+    CacheEntryModel,
+    RequestLogModel,
+    UsageRecordModel,
+    VirtualKeyModel,
+)
 from prism.observability.metrics import ACCOUNTING_WRITE_FAILURES_TOTAL, CACHE_WRITE_FAILURES_TOTAL
 
 logger = logging.getLogger(__name__)
@@ -40,6 +45,35 @@ def current_period() -> str:
     PRISM_PROBLEM_STATEMENT.md §Acceptable Simplifications, no cron/reset job
     required."""
     return datetime.now(UTC).strftime("%Y-%m")
+
+
+def _to_period(date_str: str) -> str:
+    """Truncates an ISO date ("2026-07-01") or a bare period ("2026-07") to
+    "YYYY-MM" — `usage_summary`'s admin API accepts either (docs/decisions.md
+    ADR-025: usage windows are calendar-month granular, a documented limit,
+    not a silent inaccuracy)."""
+    return date_str[:7]
+
+
+def _periods_between(period_from: str | None, period_to: str | None) -> list[str]:
+    """Every "YYYY-MM" period touched by [period_from, period_to], inclusive.
+    Both omitted defaults to just the current month (docs/decisions.md
+    ADR-025)."""
+    if period_from is None and period_to is None:
+        return [current_period()]
+    start = _to_period(period_from or period_to)  # type: ignore[arg-type]
+    end = _to_period(period_to or period_from)  # type: ignore[arg-type]
+    start_year, start_month = (int(p) for p in start.split("-"))
+    end_year, end_month = (int(p) for p in end.split("-"))
+    periods = []
+    year, month = start_year, start_month
+    while (year, month) <= (end_year, end_month):
+        periods.append(f"{year:04d}-{month:02d}")
+        month += 1
+        if month > 12:
+            month = 1
+            year += 1
+    return periods
 
 
 class VirtualKeyRepository:
@@ -103,6 +137,28 @@ _RECORD_SPEND_SQL = text(
 _GET_SPEND_SQL = text(
     "SELECT spent_usd FROM usage_records WHERE virtual_key = :virtual_key AND period = :period"
 )
+
+
+def _request_log_entity(row: RequestLogModel) -> RequestLogEntry:
+    """Inverse of `_request_log_model` — used by the admin/dashboard
+    read-only `list_request_logs` query (docs/decisions.md ADR-025)."""
+    return RequestLogEntry(
+        request_id=row.request_id,
+        virtual_key=row.virtual_key,
+        requested_model=row.requested_model,
+        status=row.status,
+        prompt_tokens=row.prompt_tokens,
+        completion_tokens=row.completion_tokens,
+        cost_usd=float(row.cost_usd),
+        cache=row.cache,
+        fallback=row.fallback,
+        latency_ms=float(row.latency_ms),
+        resolved_provider=row.resolved_provider,
+        resolved_model=row.resolved_model,
+        route_reason=row.route_reason,
+        retries=row.retries,
+        created_at=row.created_at,
+    )
 
 
 def _request_log_model(entry: RequestLogEntry) -> RequestLogModel:
@@ -198,6 +254,103 @@ class PostgresAccountingRepository:
             )
             row = result.first()
             return float(row[0]) if row else 0.0
+
+    # ---- Admin/dashboard reporting (docs/decisions.md ADR-025) ----
+    # Plain reads, not part of `AccountingPort` — they never flow through
+    # `ChatCompletionUseCase`, so they're called directly off this concrete
+    # class by the admin/dashboard routers rather than declared on a port
+    # with exactly one caller and one implementation.
+
+    async def usage_summary(
+        self,
+        *,
+        virtual_keys: list[str] | None,
+        period_from: str | None,
+        period_to: str | None,
+    ) -> list[UsageSummary]:
+        """One `UsageSummary` per matched key, always — a key with no usage
+        this window still appears, at zero, rather than being silently
+        omitted (so a freshly self-registered key shows up in its own
+        dashboard immediately). `virtual_keys=None` means "every key"
+        (the admin console's all-tenants view)."""
+        periods = _periods_between(period_from, period_to)
+        period_from_label = period_from or periods[0]
+        period_to_label = period_to or periods[-1]
+
+        async with self._session_factory() as session:
+            key_query = select(VirtualKeyModel.virtual_key)
+            if virtual_keys is not None:
+                key_query = key_query.where(VirtualKeyModel.virtual_key.in_(virtual_keys))
+            keys = [row[0] for row in (await session.execute(key_query)).all()]
+
+            if not keys:
+                return []
+
+            agg_query = (
+                select(
+                    UsageRecordModel.virtual_key,
+                    func.sum(UsageRecordModel.requests),
+                    func.sum(UsageRecordModel.prompt_tokens),
+                    func.sum(UsageRecordModel.completion_tokens),
+                    func.sum(UsageRecordModel.spent_usd),
+                    func.sum(UsageRecordModel.cache_hits),
+                )
+                .where(
+                    UsageRecordModel.virtual_key.in_(keys),
+                    UsageRecordModel.period.in_(periods),
+                )
+                .group_by(UsageRecordModel.virtual_key)
+            )
+            aggregates = {
+                row[0]: row[1:] for row in (await session.execute(agg_query)).all()
+            }
+
+        zero = (0, 0, 0, Decimal(0), 0)
+        return [
+            UsageSummary(
+                virtual_key=key,
+                period_from=period_from_label,
+                period_to=period_to_label,
+                requests=int(aggregates.get(key, zero)[0] or 0),
+                prompt_tokens=int(aggregates.get(key, zero)[1] or 0),
+                completion_tokens=int(aggregates.get(key, zero)[2] or 0),
+                cost_usd=float(aggregates.get(key, zero)[3] or 0),
+                cache_hits=int(aggregates.get(key, zero)[4] or 0),
+            )
+            for key in keys
+        ]
+
+    async def list_request_logs(
+        self, *, virtual_keys: list[str] | None, limit: int
+    ) -> list[RequestLogEntry]:
+        """Newest first. `virtual_keys=None` means "every tenant" (admin
+        console); a list scopes to one account's own keys (dashboard) or one
+        key (the admin per-key filter)."""
+        async with self._session_factory() as session:
+            query = select(RequestLogModel).order_by(RequestLogModel.created_at.desc()).limit(
+                limit
+            )
+            if virtual_keys is not None:
+                query = query.where(RequestLogModel.virtual_key.in_(virtual_keys))
+            rows = (await session.execute(query)).scalars().all()
+            return [_request_log_entity(row) for row in rows]
+
+    async def cache_stats(self, *, virtual_keys: list[str] | None) -> CacheStats:
+        """Hit/miss counts from `request_log.cache` (docs/decisions.md
+        ADR-025) — `cache_entries` has no row for a miss, so it can't answer
+        this question on its own."""
+        async with self._session_factory() as session:
+            query = select(RequestLogModel.cache, func.count()).group_by(RequestLogModel.cache)
+            if virtual_keys is not None:
+                query = query.where(RequestLogModel.virtual_key.in_(virtual_keys))
+            counts = dict((await session.execute(query)).all())
+
+        label = virtual_keys[0] if virtual_keys is not None and len(virtual_keys) == 1 else None
+        return CacheStats(
+            virtual_key=label,
+            hits=int(counts.get("hit", 0)),
+            misses=int(counts.get("miss", 0)),
+        )
 
 
 def _cache_entry_domain(row: CacheEntryModel) -> CacheEntry:

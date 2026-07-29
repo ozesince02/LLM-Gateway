@@ -29,8 +29,16 @@ from prism.infrastructure.db.engine import create_engine, create_session_factory
 from prism.infrastructure.db.repositories import VirtualKeyRepository
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def settings():
+    # Session-scoped, not the pytest default of function-scoped: purely a
+    # pydantic-settings env-var read with no per-test mutation anywhere in
+    # this suite (confirmed - nothing here monkeypatches env vars), and
+    # test_semantic_cache_real_embeddings.py's module-scoped `embedder`
+    # fixture (deliberately module-scoped so the real sentence-transformers
+    # model loads once per module, not once per test) needs to depend on a
+    # fixture at least as broad as itself - pytest enforces this as a hard
+    # ScopeMismatch error, not just a warning, as of pytest 9.
     return get_settings()
 
 

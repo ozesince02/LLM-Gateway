@@ -9,14 +9,17 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI
+from fastapi.templating import Jinja2Templates
 from sentence_transformers import SentenceTransformer
+from starlette.middleware.sessions import SessionMiddleware
 
 from prism.api.error_handlers import register_error_handlers
 from prism.api.middleware.logging import RequestLoggingMiddleware
-from prism.api.routers import chat, health, metrics
+from prism.api.routers import admin, auth, chat, dashboard, health, metrics, public
 from prism.application.cache_decision import CacheDecisionService
 from prism.application.chat_completion import ChatCompletionUseCase
 from prism.application.routing_service import RoutingExample, RoutingService
@@ -28,6 +31,7 @@ from prism.infrastructure.cache.budget import RedisBudgetAdapter
 from prism.infrastructure.cache.circuit_breaker import CircuitBreaker
 from prism.infrastructure.cache.rate_limiter import RedisRateLimiterAdapter
 from prism.infrastructure.cache.redis_client import create_redis_client
+from prism.infrastructure.db.account_repository import AccountRepository
 from prism.infrastructure.db.engine import create_engine, create_session_factory
 from prism.infrastructure.db.repositories import (
     PostgresAccountingRepository,
@@ -41,6 +45,8 @@ from prism.infrastructure.embeddings.sentence_transformer_embedder import (
 from prism.infrastructure.providers.http_provider import HttpProviderAdapter
 
 logger = logging.getLogger(__name__)
+
+TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 
 @asynccontextmanager
@@ -81,12 +87,22 @@ async def lifespan(app: FastAPI):
 
     virtual_key_repo = VirtualKeyRepository(session_factory)
     accounting = PostgresAccountingRepository(session_factory)
+    account_repo = AccountRepository(session_factory)
     rate_limiter = RedisRateLimiterAdapter(redis_client, redis_breaker)
     budget_port = RedisBudgetAdapter(redis_client, redis_breaker)
 
     # Idempotent sync of seed_keys.json into Postgres — seed_keys.json stays
     # the source of truth (docs/decisions.md: Virtual Key Storage decision).
     await virtual_key_repo.upsert_all(virtual_keys)
+
+    # Self-service keys (docs/decisions.md ADR-026) created in a *previous*
+    # process lifetime aren't in seed_keys.json at all — without this, a
+    # gateway restart would make every self-registered key 401 on the data
+    # plane until its owner happened to hit "rotate". Merged into the same
+    # dict seed keys already populate, so app.state.virtual_keys is one
+    # complete hot-path table regardless of a key's origin.
+    for key in await account_repo.list_all_self_service_keys():
+        virtual_keys[key.virtual_key] = key
 
     # Warm each key's Redis fast-path budget counter from Postgres's durable
     # current-month spend. Without this, a gateway restart combined with a
@@ -152,6 +168,9 @@ async def lifespan(app: FastAPI):
     app.state.http_client = http_client
     app.state.db_engine = engine
     app.state.redis_client = redis_client
+    app.state.accounting_repo = accounting
+    app.state.account_repo = account_repo
+    app.state.templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
     yield
 
@@ -169,10 +188,19 @@ def create_app(lifespan_fn=lifespan) -> FastAPI:
     factory itself."""
     app = FastAPI(title="Prism", version="0.1.0", lifespan=lifespan_fn)
     app.add_middleware(RequestLoggingMiddleware)
+    # Signs the self-service account/admin session cookie (docs/decisions.md
+    # ADR-026) — set up outside the lifespan since middleware wiring happens
+    # at app-construction time, not per-request; a fresh get_settings() call
+    # here is fine, pydantic-settings reads env vars idempotently.
+    app.add_middleware(SessionMiddleware, secret_key=get_settings().session_secret_key)
     register_error_handlers(app)
     app.include_router(health.router)
     app.include_router(metrics.router)
     app.include_router(chat.router)
+    app.include_router(public.router)
+    app.include_router(auth.router)
+    app.include_router(dashboard.router)
+    app.include_router(admin.router)
     return app
 
 

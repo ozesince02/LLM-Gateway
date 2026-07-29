@@ -110,7 +110,13 @@ class SemanticCacheConfig:
 @dataclass(frozen=True, slots=True)
 class VirtualKey:
     """A tenant. Enforcement (auth, allowlist, rate limit, budget) arrives in
-    Milestone 2 — this milestone only loads and holds the data."""
+    Milestone 2 — this milestone only loads and holds the data.
+
+    `account_id` (docs/decisions.md ADR-026, Milestone 5) is `None` for every
+    seeded demo tenant — they are admin-provisioned, not self-registered, and
+    have no dashboard login. It is set only for keys created through
+    `/register` or `/dashboard/keys`, which is what lets the dashboard scope
+    its queries to "this account's own keys" with a plain filter."""
 
     virtual_key: str
     team: str
@@ -120,9 +126,24 @@ class VirtualKey:
     semantic_cache: SemanticCacheConfig
     status: str = "active"
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    account_id: int | None = None
 
     def allows_model(self, alias: str) -> bool:
         return alias in self.model_allowlist
+
+
+@dataclass(frozen=True, slots=True)
+class Account:
+    """A self-service dashboard user (docs/decisions.md ADR-026, Milestone
+    5) — distinct from a `VirtualKey`. One `Account` owns zero or more
+    `VirtualKey`s directly (`VirtualKey.account_id`); there is no
+    organization/team layer above that. `password_hash` is a bcrypt hash,
+    never the plaintext password."""
+
+    id: int
+    email: str
+    password_hash: str
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
 @dataclass(frozen=True, slots=True)
