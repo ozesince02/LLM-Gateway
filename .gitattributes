@@ -1,0 +1,5 @@
+# Shell scripts run inside Linux containers — a CRLF shebang line breaks
+# `exec` at container startup ("no such file or directory" even though the
+# file exists). Force LF regardless of core.autocrlf on any checkout.
+*.sh text eol=lf
+docker-entrypoint.sh text eol=lf
