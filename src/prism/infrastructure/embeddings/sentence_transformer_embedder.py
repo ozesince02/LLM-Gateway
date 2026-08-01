@@ -2,10 +2,8 @@
 loaded once at startup (`api.app`'s lifespan) and shared by every request.
 
 `SentenceTransformer.encode` is synchronous and CPU-bound — running it
-directly on the event loop thread would stall every other in-flight request
-for the duration of one inference call. `loop.run_in_executor` offloads it to
-a thread pool instead (docs/decisions.md ADR-001), the same pattern the rest
-of the codebase reserves for the one CPU-bound piece of this gateway.
+directly on the event loop thread would stall every other in-flight request.
+`loop.run_in_executor` offloads it to a thread pool instead (ADR-001).
 """
 
 from __future__ import annotations

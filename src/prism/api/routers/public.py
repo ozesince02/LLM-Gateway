@@ -1,6 +1,5 @@
-"""Public marketing pages (docs/decisions.md ADR-026, Milestone 5 UI
-expansion) — landing, pricing, docs. No auth, no DB access; content adapted
-from `prism_sketch_mockups.html`.
+"""Public marketing pages (ADR-026) — landing, pricing, docs. No auth, no DB
+access; content adapted from `prism_sketch_mockups.html`.
 """
 
 from __future__ import annotations

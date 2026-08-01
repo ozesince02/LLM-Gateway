@@ -1,19 +1,14 @@
 """The real `ProviderPort` implementation: calls an upstream over HTTP.
 
 Every upstream call has an explicit connect/read timeout
-(PRISM_PROBLEM_STATEMENT.md §Technical Requirements: "the gateway must never
-hang a client on a slow or dead provider") and never lets a raw httpx
-exception escape — everything is translated to `UpstreamError` so the api
-layer has one exception type to map, regardless of whether the provider
-timed out, refused the connection, or returned garbage.
+(PRISM_PROBLEM_STATEMENT.md §Technical Requirements) and never lets a raw
+httpx exception escape — everything is translated to `UpstreamError` so the
+api layer has one exception type to map.
 
-`_is_retryable_status` is the concrete classification behind
-docs/decisions.md ADR-018: a 500 (the mock's `fail_rate` injection — a
-genuinely flaky blip) is worth retrying against the same provider; a 429
-(rate-limited) or 502/503/504 (the mock's `down` mode uses 503 specifically)
-means this provider just told us not to bother, so `ChatCompletionUseCase`
-moves straight to the next candidate in the alias's fallback chain instead of
-burning its retry budget against a provider that already said no.
+`_is_retryable_status` is the concrete classification behind ADR-018: a 500
+(a genuinely flaky blip) is worth retrying against the same provider; a 429
+or 502/503/504 means this provider just told us not to bother, so
+`ChatCompletionUseCase` moves straight to the next candidate.
 """
 
 from __future__ import annotations

@@ -1,18 +1,15 @@
-"""The `auto` alias's classifier (docs/decisions.md ADR-022, resolving
-ADR-004's deferred "auto router classification method"): embedding
-similarity to a small, hand-authored labeled example set
-(`data/routing_examples.jsonl`), not `data/routing_eval.jsonl` — that file's
-labels are eval-only and must never influence the classifier itself
-(docs/DATA_MODEL.md §Source Data Files).
+"""The `auto` alias's classifier (ADR-022, resolving ADR-004's deferred
+"auto router classification method"): embedding similarity to a small,
+hand-authored labeled example set (`data/routing_examples.jsonl`), not
+`data/routing_eval.jsonl` — that file's labels are eval-only and must never
+influence the classifier itself (docs/DATA_MODEL.md §Source Data Files).
 
 Classification is a k-nearest-neighbor vote: embed the incoming prompt,
 cosine-compare it against every labeled example (reusing
-`domain.cache.cosine_similarity`, the same function the semantic cache
-uses), and take the majority `simple`/`complex` label among the `k` closest
-examples. `k` defaults to an odd number so a two-way vote can't tie — and
-is *kept* odd even when clamped down to a small example set (see
-`RoutingService.__init__`), since a naive `min(k, len(examples))` clamp can
-silently reintroduce an even count and, with it, a tie.
+`domain.cache.cosine_similarity`), and take the majority `simple`/`complex`
+label among the `k` closest examples. `k` defaults odd so a vote can't tie,
+and stays odd even when clamped to a small example set (see
+`RoutingService.__init__`).
 """
 
 from __future__ import annotations

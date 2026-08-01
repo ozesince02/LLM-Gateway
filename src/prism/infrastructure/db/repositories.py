@@ -1,18 +1,12 @@
 """Postgres implementations of `AccountingPort` and the startup-only
-virtual-key sync (docs/decisions.md ADR-005/ADR-016): the ORM handles the
-straightforward upsert of seed data and the request-log insert, but the
-usage-accounting increment is hand-rolled parameterized SQL via SQLAlchemy
-Core, deliberately, so the exact atomic statement is visible and auditable
-rather than hidden behind ORM session/flush semantics.
+virtual-key sync (ADR-005/ADR-016): the ORM handles the seed-data upsert and
+the request-log insert, but the usage-accounting increment is hand-rolled
+parameterized SQL via SQLAlchemy Core, so the exact atomic statement is
+visible and auditable rather than hidden behind ORM session/flush semantics.
 
-`record_success` does its usage-aggregate increment and its request-log
-insert in one Postgres session with one commit — a single transaction, not
-two independently-committed writes — so a crash between them can't leave
-spend recorded with no corresponding log row (docs/decisions.md ADR-016).
-Both write methods catch and log their own failures rather than raising: the
-caller already has a real answer (or a real upstream failure) to hand back
-by the time either runs, and a Postgres hiccup on the accounting write isn't
-a reason to throw that answer away.
+`record_success` does its usage-aggregate increment and request-log insert
+in one session/commit (ADR-016). Both write methods catch and log their own
+failures rather than raising.
 """
 
 from __future__ import annotations
@@ -181,18 +175,13 @@ def _request_log_model(entry: RequestLogEntry) -> RequestLogModel:
 
 
 class PostgresAccountingRepository:
-    """The `AccountingPort` implementation. `record_success` is the
-    statement docs/decisions.md ADR-002 promised for the usage increment —
-    a single atomic `INSERT ... ON CONFLICT DO UPDATE` round trip, never a
-    read followed by a separate write — plus the request log insert, both in
-    one session and one commit (ADR-016), so the two writes for one request
-    either both land or neither does.
+    """The `AccountingPort` implementation. `record_success` is the atomic
+    `INSERT ... ON CONFLICT DO UPDATE` round trip ADR-002 promised for the
+    usage increment, plus the request log insert, both in one session/commit
+    (ADR-016).
 
-    Both write methods catch every exception rather than let it propagate
-    (see the module docstring and `AccountingPort`'s own docstring for why):
-    the caller has already produced a real result to hand back, and this
-    class's job is to persist that fact best-effort, not to gate the
-    response on Postgres being reachable at this exact moment."""
+    Both write methods catch every exception rather than let it propagate —
+    see the module docstring and `AccountingPort`'s own docstring for why."""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self._session_factory = session_factory
@@ -367,15 +356,13 @@ def _cache_entry_domain(row: CacheEntryModel) -> CacheEntry:
 
 
 class PostgresCacheRepository:
-    """The `CachePort` implementation (docs/decisions.md ADR-020/ADR-021):
-    a plain per-`(virtual_key, alias)` fetch plus in-process cosine
-    similarity (`CacheDecisionService`, application layer) rather than a
-    `pgvector` index — see ADR-020 for why that's adequate at this cache's
-    scale, and the documented upgrade path if it ever isn't.
+    """The `CachePort` implementation (ADR-020/ADR-021): a plain
+    per-`(virtual_key, alias)` fetch plus in-process cosine similarity
+    (`CacheDecisionService`, application layer) rather than a `pgvector`
+    index — see ADR-020 for why that's adequate at this cache's scale.
 
     `store`/`record_hit` never raise, matching `AccountingPort`'s "adapter
-    owns its own I/O failures" contract (ADR-016) — a cache write is
-    non-critical bookkeeping on a request that already has a real answer."""
+    owns its own I/O failures" contract (ADR-016)."""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self._session_factory = session_factory

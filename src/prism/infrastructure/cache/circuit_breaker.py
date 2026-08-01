@@ -1,8 +1,7 @@
-"""A small async-safe circuit breaker guarding calls to Redis
-(docs/decisions.md ADR-012). Process-local state is correct here — it tracks
-*this gateway instance's* observed Redis connectivity, not distributed
-consensus, and doesn't need to be shared across instances or survive a
-restart.
+"""A small async-safe circuit breaker guarding calls to Redis (ADR-012).
+Process-local state is correct here — it tracks *this gateway instance's*
+observed Redis connectivity, not distributed consensus, and doesn't need to
+be shared across instances or survive a restart.
 
 States:
     CLOSED    - normal operation, calls go through.

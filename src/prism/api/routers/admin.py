@@ -1,8 +1,8 @@
-"""Admin plane (docs/API_CONTRACT.md §4-6, docs/decisions.md ADR-009/
-ADR-025/ADR-026): three read-only reporting APIs plus the Jinja2 ops console
-(ADR-008). Auth is the single static admin token, usable either as a raw
-`Authorization: Bearer` header (unchanged, for scripts/curl) or via a
-one-time `/admin/login` form that stashes it in a session for the browser.
+"""Admin plane (docs/API_CONTRACT.md §4-6, ADR-009/ADR-025/ADR-026): three
+read-only reporting APIs plus the Jinja2 ops console (ADR-008). Auth is the
+single static admin token, usable either as a raw `Authorization: Bearer`
+header (for scripts/curl) or via a one-time `/admin/login` form that stashes
+it in a session for the browser.
 """
 
 from __future__ import annotations

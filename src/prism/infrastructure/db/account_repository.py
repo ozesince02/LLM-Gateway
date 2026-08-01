@@ -1,13 +1,11 @@
-"""Self-service accounts and tenant-owned key management (docs/decisions.md
-ADR-026, Milestone 5) — the dashboard's equivalent of `VirtualKeyRepository`,
-kept as its own module rather than folded into `repositories.py` because it
-serves a genuinely different concern: interactive account signup and
-self-service key CRUD, not the write-once-per-request accounting path
-`PostgresAccountingRepository` implements `AccountingPort` for.
+"""Self-service accounts and tenant-owned key management (ADR-026) — the
+dashboard's equivalent of `VirtualKeyRepository`, kept as its own module
+because it serves a different concern: interactive account signup and
+self-service key CRUD, not the write-once-per-request accounting path.
 
 Not part of `application/ports.py` for the same reason as the admin
 reporting queries in `repositories.py` (ADR-025): nothing here is called
-through `ChatCompletionUseCase`, so there is no port to satisfy.
+through `ChatCompletionUseCase`.
 """
 
 from __future__ import annotations
@@ -29,10 +27,9 @@ from prism.domain.errors import DuplicateEmailError
 from prism.infrastructure.db.models import AccountModel, VirtualKeyModel
 
 # Default tier for every self-service key, whether it's a registration's
-# first key or a later "+ New virtual key" (docs/decisions.md ADR-026 point
-# 6: the pricing page is static marketing copy, not enforced — every
-# self-registered key gets this same shape regardless of which pricing card
-# a visitor read). Matches the seeded `free-tier` tenant's shape.
+# first key or a later "+ New virtual key" — the pricing page is static
+# marketing copy, not enforced (ADR-026 point 6). Matches the seeded
+# `free-tier` tenant's shape.
 DEFAULT_MONTHLY_BUDGET_USD = 5.0
 DEFAULT_RATE_LIMIT = RateLimit(requests_per_minute=10, tokens_per_minute=20000)
 DEFAULT_MODEL_ALLOWLIST = ("fast", "smart", "auto")
@@ -141,12 +138,11 @@ class AccountRepository:
         """Every virtual key ever created through `/register`/`/dashboard/keys`
         (`account_id IS NOT NULL`), across every account, active and
         disabled alike — used only at gateway startup to warm
-        `app.state.virtual_keys` with self-service keys created in a
-        *previous* process lifetime, symmetric with how
-        `VirtualKeyRepository.upsert_all` seeds the dict from
-        `seed_keys.json`. Callers are responsible for filtering to
-        `status == "active"` before admitting a key on the data plane — see
-        `api.app`'s lifespan."""
+        `app.state.virtual_keys` with self-service keys from a *previous*
+        process lifetime, symmetric with how `VirtualKeyRepository.upsert_all`
+        seeds from `seed_keys.json`. Callers must filter to
+        `status == "active"` before admitting a key — see `api.app`'s
+        lifespan."""
         async with self._session_factory() as session:
             result = await session.execute(
                 select(VirtualKeyModel).where(VirtualKeyModel.account_id.is_not(None))
@@ -185,11 +181,11 @@ class AccountRepository:
             return True
 
     async def rotate_key(self, *, account_id: int, virtual_key: str) -> VirtualKey | None:
-        """Issues a brand-new key value and disables the old one
-        (docs/decisions.md ADR-026 point 4) rather than mutating the
-        existing row's identifier in place — `virtual_key` is a foreign key
-        elsewhere (usage_records/request_log/cache_entries), so the old
-        identifier must keep existing, just stop authenticating."""
+        """Issues a brand-new key value and disables the old one (ADR-026
+        point 4) rather than mutating the existing row's identifier in
+        place — `virtual_key` is a foreign key elsewhere
+        (usage_records/request_log/cache_entries), so the old identifier
+        must keep existing, just stop authenticating."""
         old = await self.get_owned_key(account_id=account_id, virtual_key=virtual_key)
         if old is None:
             return None

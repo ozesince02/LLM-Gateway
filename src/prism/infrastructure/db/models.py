@@ -1,13 +1,12 @@
 """SQLAlchemy 2.0 table definitions. This is the only place in the codebase
 that knows these entities are rows in Postgres — application/domain never
-import from here (docs/decisions.md ADR-007).
+import from here (ADR-007).
 
 Monetary columns are `Numeric`, not float: repeated float addition drifts
-under many increments, which would directly undermine "accounting must
-reconcile" (PRISM_PROBLEM_STATEMENT.md §Assessment Criteria). Domain objects
-still use plain `float` (see domain/value_objects.Cost) — the float -> Decimal
-conversion happens at the repository edge (repositories.py), per ADR-007:
-only infrastructure knows about persistence-format concerns.
+under many increments, undermining "accounting must reconcile"
+(PRISM_PROBLEM_STATEMENT.md §Assessment Criteria). Domain objects still use
+plain `float` (domain/value_objects.Cost) — the float -> Decimal conversion
+happens at the repository edge (repositories.py), per ADR-007.
 """
 
 from __future__ import annotations
@@ -25,9 +24,9 @@ class Base(DeclarativeBase):
 
 
 class AccountModel(Base):
-    """A self-service dashboard user (docs/decisions.md ADR-026, Milestone
-    5) — not part of the original Must Have data model. Owns zero or more
-    `VirtualKeyModel` rows via `VirtualKeyModel.account_id`."""
+    """A self-service dashboard user (ADR-026) — not part of the original
+    Must Have data model. Owns zero or more `VirtualKeyModel` rows via
+    `VirtualKeyModel.account_id`."""
 
     __tablename__ = "accounts"
 
@@ -40,15 +39,14 @@ class AccountModel(Base):
 
 
 class VirtualKeyModel(Base):
-    """A synced projection of data/seed_keys.json (docs/decisions.md: Virtual
-    Key Storage decision) — seed_keys.json remains the source of truth,
-    upserted here at startup so usage_records/request_log get real foreign
-    keys instead of an unenforced string column.
+    """A synced projection of data/seed_keys.json (Virtual Key Storage
+    decision in docs/decisions.md) — seed_keys.json remains the source of
+    truth, upserted here at startup so usage_records/request_log get real
+    foreign keys instead of an unenforced string column.
 
-    `account_id` (ADR-026, Milestone 5) is `NULL` for every seeded tenant
-    upserted from seed_keys.json — only keys created via `/register` or
-    `/dashboard/keys` ever set it, which is what lets dashboard queries scope
-    to "this account's own keys" with a plain `WHERE` filter."""
+    `account_id` (ADR-026) is `NULL` for every seeded tenant — only keys
+    created via `/register` or `/dashboard/keys` set it, letting dashboard
+    queries scope to "this account's own keys" with a plain `WHERE`."""
 
     __tablename__ = "virtual_keys"
 
@@ -71,7 +69,7 @@ class VirtualKeyModel(Base):
 class UsageRecordModel(Base):
     """Spend/token aggregate per key per calendar-month period. The atomic
     increment target for `PostgresUsageRepository.record_spend`
-    (docs/decisions.md ADR-002/ADR-005)."""
+    (ADR-002/ADR-005)."""
 
     __tablename__ = "usage_records"
 
@@ -92,7 +90,7 @@ class UsageRecordModel(Base):
 class RequestLogModel(Base):
     """One row per *completed* transaction only — `status` in {"ok",
     "cache_hit", "upstream_error"}. Rejections are never written here
-    (docs/decisions.md ADR-013; docs/DATA_MODEL.md §Request Log Entry)."""
+    (ADR-013; docs/DATA_MODEL.md §Request Log Entry)."""
 
     __tablename__ = "request_log"
 
@@ -119,14 +117,11 @@ class RequestLogModel(Base):
 
 class CacheEntryModel(Base):
     """One semantic-cache entry (docs/DATA_MODEL.md §Cache Entry;
-    docs/decisions.md ADR-020/ADR-021). `embedding` is a plain
-    `ARRAY(Float)`, not a `pgvector` column — ADR-020 documents why: this
-    cache is scoped per `(virtual_key, alias)`, so any one lookup's
-    candidate set is a handful of rows, not millions, and a full per-key
-    scan with in-process cosine similarity (`PostgresCacheRepository`) is
-    provably adequate at that scale. `alias` is the resolved *tier*
-    (`fast`/`smart`), not the physical provider/model that happened to
-    answer — see `CacheEntry`'s docstring for why."""
+    ADR-020/ADR-021). `embedding` is a plain `ARRAY(Float)`, not a
+    `pgvector` column — ADR-020 documents why a full per-key scan with
+    in-process cosine similarity (`PostgresCacheRepository`) is adequate at
+    this scale. `alias` is the resolved *tier*, not the physical
+    provider/model — see `CacheEntry`'s docstring."""
 
     __tablename__ = "cache_entries"
 

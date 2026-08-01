@@ -183,10 +183,10 @@ def load_all(
 
 def load_routing_examples(path: Path) -> list[tuple[str, str]]:
     """Parses `data/routing_examples.jsonl`'s hand-authored `{"prompt":
-    ..., "tier": "simple"|"complex"}` examples (docs/decisions.md ADR-022) —
-    returns bare `(prompt, tier)` pairs; embedding them is `api.app`'s
-    lifespan's job (needs the async `EmbeddingPort`, which this
-    synchronous, I/O-only loader deliberately doesn't depend on).
+    ..., "tier": "simple"|"complex"}` examples (ADR-022) — returns bare
+    `(prompt, tier)` pairs; embedding them is `api.app`'s lifespan's job
+    (needs the async `EmbeddingPort`, which this synchronous, I/O-only
+    loader deliberately doesn't depend on).
 
     Never confuse this with `data/routing_eval.jsonl`: that file's labels
     are eval-only (docs/DATA_MODEL.md §Source Data Files) and this loader

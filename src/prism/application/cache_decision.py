@@ -1,8 +1,7 @@
 """The semantic cache's hit/miss decision — pure, no I/O, no model inference,
-deliberately separable from `CachePort`'s Postgres fetch
-(docs/decisions.md ADR-020) so it is unit-testable with a handful of fake
-`CacheEntry` objects (PRISM_PROBLEM_STATEMENT.md §Technical Requirements:
-"Provide automated tests for critical flows... cache decision").
+deliberately separable from `CachePort`'s Postgres fetch (ADR-020) so it is
+unit-testable with a handful of fake `CacheEntry` objects
+(PRISM_PROBLEM_STATEMENT.md §Technical Requirements).
 """
 
 from __future__ import annotations

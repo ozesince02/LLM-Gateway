@@ -1,7 +1,6 @@
 """Cost computation — pure domain logic, deliberately isolated so it can be
-unit tested without a database, HTTP client, or running server (see
-docs/decisions.md ADR-007 and PRISM_PROBLEM_STATEMENT.md's Must Have #9:
-"Provide automated tests for critical logic such as cost computation").
+unit tested without a database, HTTP client, or running server (ADR-007,
+PRISM_PROBLEM_STATEMENT.md Must Have #9).
 
 Must always be computed from provider-reported usage, never client-declared
 token counts (PRISM_PROBLEM_STATEMENT.md §Avoid These Mistakes).

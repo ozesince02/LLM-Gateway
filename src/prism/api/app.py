@@ -77,9 +77,8 @@ async def lifespan(app: FastAPI):
     engine = create_engine(settings.database_url)
     session_factory = create_session_factory(engine)
     redis_client = create_redis_client(settings.redis_url)
-    # One breaker shared by both Redis adapters: they hit the same Redis
-    # instance, and "is Redis reachable" is a single fact, not two
-    # independently-tracked ones (docs/decisions.md ADR-012).
+    # One breaker shared by both Redis adapters: "is Redis reachable" is a
+    # single fact, not two independently-tracked ones (ADR-012).
     redis_breaker = CircuitBreaker(
         failure_threshold=settings.redis_circuit_breaker_failure_threshold,
         reset_timeout_s=settings.redis_circuit_breaker_reset_timeout_s,
@@ -92,23 +91,18 @@ async def lifespan(app: FastAPI):
     budget_port = RedisBudgetAdapter(redis_client, redis_breaker)
 
     # Idempotent sync of seed_keys.json into Postgres — seed_keys.json stays
-    # the source of truth (docs/decisions.md: Virtual Key Storage decision).
+    # the source of truth (Virtual Key Storage decision, docs/decisions.md).
     await virtual_key_repo.upsert_all(virtual_keys)
 
-    # Self-service keys (docs/decisions.md ADR-026) created in a *previous*
-    # process lifetime aren't in seed_keys.json at all — without this, a
-    # gateway restart would make every self-registered key 401 on the data
-    # plane until its owner happened to hit "rotate". Merged into the same
-    # dict seed keys already populate, so app.state.virtual_keys is one
-    # complete hot-path table regardless of a key's origin.
+    # Self-service keys (ADR-026) from a *previous* process lifetime aren't
+    # in seed_keys.json — merged into the same dict so app.state.virtual_keys
+    # is one complete hot-path table regardless of a key's origin.
     for key in await account_repo.list_all_self_service_keys():
         virtual_keys[key.virtual_key] = key
 
     # Warm each key's Redis fast-path budget counter from Postgres's durable
-    # current-month spend. Without this, a gateway restart combined with a
-    # cold/flushed Redis would silently reset the fast-path counter to 0,
-    # letting a near-exhausted key burst past its cap until Postgres and
-    # Redis happened to re-converge (docs/decisions.md ADR-015).
+    # current-month spend, so a restart + cold/flushed Redis can't silently
+    # reset a near-exhausted key's counter to 0 (ADR-015).
     period = current_period()
     for key in virtual_keys.values():
         spent = await accounting.get_current_spend(key.virtual_key, period)
@@ -116,10 +110,8 @@ async def lifespan(app: FastAPI):
             await budget_port.set_current_spend(key.virtual_key, spent)
 
     # Embedding model loaded once, synchronously, before the app accepts
-    # traffic — a few seconds of startup latency here is the right trade
-    # for never touching the model hub again at request time
-    # (docs/decisions.md ADR-004/ADR-020), and there's no concurrent
-    # request-serving happening yet for this to block.
+    # traffic — a few seconds of startup latency is the right trade for
+    # never touching the model hub again at request time (ADR-004/ADR-020).
     embedder = SentenceTransformerEmbedder(SentenceTransformer(settings.embedding_model_name))
     cache_port = PostgresCacheRepository(session_factory)
     cache_decision = CacheDecisionService()
@@ -131,10 +123,8 @@ async def lifespan(app: FastAPI):
         )
     routing_examples_raw = load_routing_examples(settings.routing_examples_path)
     # Embedded concurrently, not one sequential `await` per example — each
-    # embed() call is offloaded to the thread pool (docs/decisions.md
-    # ADR-001), so awaiting them one at a time leaves that pool at
-    # concurrency 1 for no reason during what's otherwise a one-time,
-    # startup-blocking cost.
+    # embed() call is offloaded to the thread pool (ADR-001), so awaiting
+    # them one at a time would leave that pool at concurrency 1 for no reason.
     example_embeddings = await asyncio.gather(
         *(embedder.embed(prompt) for prompt, _tier in routing_examples_raw)
     )
@@ -188,10 +178,9 @@ def create_app(lifespan_fn=lifespan) -> FastAPI:
     factory itself."""
     app = FastAPI(title="Prism", version="0.1.0", lifespan=lifespan_fn)
     app.add_middleware(RequestLoggingMiddleware)
-    # Signs the self-service account/admin session cookie (docs/decisions.md
-    # ADR-026) — set up outside the lifespan since middleware wiring happens
-    # at app-construction time, not per-request; a fresh get_settings() call
-    # here is fine, pydantic-settings reads env vars idempotently.
+    # Signs the self-service account/admin session cookie (ADR-026) — set up
+    # outside the lifespan since middleware wiring happens at
+    # app-construction time, not per-request.
     app.add_middleware(SessionMiddleware, secret_key=get_settings().session_secret_key)
     register_error_handlers(app)
     app.include_router(health.router)

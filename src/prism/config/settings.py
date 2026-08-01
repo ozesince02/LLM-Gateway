@@ -1,8 +1,8 @@
 """Application settings, loaded from environment variables (12-factor style).
 
 Uses pydantic-settings specifically at this edge — not in the domain layer
-(see docs/decisions.md ADR-007) — so env var parsing/validation is isolated
-to configuration, and the domain never imports a framework.
+(ADR-007) — so env var parsing/validation is isolated to configuration, and
+the domain never imports a framework.
 """
 
 from __future__ import annotations
@@ -20,9 +20,8 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     admin_token: str = "dev-admin-token"
-    # Signs the self-service account/admin session cookie (Starlette
-    # SessionMiddleware, docs/decisions.md ADR-026) — distinct from
-    # admin_token, which is the admin plane's own bearer secret.
+    # Signs the self-service account session cookie (Starlette
+    # SessionMiddleware, ADR-026) — distinct from admin_token.
     session_secret_key: str = "dev-session-secret-key"
 
     model_pricing_path: Path = Path("data/model_pricing.json")
@@ -30,10 +29,9 @@ class Settings(BaseSettings):
     gateway_config_path: Path = Path("data/gateway_config.sample.json")
     routing_examples_path: Path = Path("data/routing_examples.jsonl")
 
-    # Semantic cache + `auto` router (docs/decisions.md ADR-004/ADR-020/
-    # ADR-022): the local embedding model name, and how many nearest
-    # labeled examples the auto-router's majority vote considers. Odd `k`
-    # so a two-tier vote can't tie.
+    # Semantic cache + `auto` router (ADR-004/ADR-020/ADR-022): the local
+    # embedding model name, and how many nearest labeled examples the
+    # auto-router's majority vote considers. Odd `k` so a vote can't tie.
     embedding_model_name: str = "paraphrase-MiniLM-L6-v2"
     routing_knn_k: int = 5
 
@@ -43,9 +41,9 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://prism:prism@localhost:5432/prism"
     redis_url: str = "redis://localhost:6379/0"
 
-    # Tuning for the shared Redis circuit breaker (docs/decisions.md
-    # ADR-012): how many consecutive Redis failures open the circuit, and
-    # how long it stays open before letting one recovery probe through.
+    # Tuning for the shared Redis circuit breaker (ADR-012): how many
+    # consecutive failures open it, and how long it stays open before one
+    # recovery probe.
     redis_circuit_breaker_failure_threshold: int = 5
     redis_circuit_breaker_reset_timeout_s: float = 10.0
 

@@ -1,16 +1,14 @@
 """Redis-backed `BudgetPort`: a per-key-per-month spend counter used purely
-as a fast pre-admission check (docs/decisions.md ADR-002/ADR-003). Postgres
+as a fast pre-admission check (ADR-002/ADR-003). Postgres
 (`PostgresAccountingRepository`) remains the durable source of truth — this
 is advisory/fast-path only.
 
-Fails *closed* on a Redis outage (docs/decisions.md ADR-012): over-admitting
-here costs real, only-partially-reversible spend, unlike the rate limiter.
+Fails *closed* on a Redis outage (ADR-012): over-admitting here costs real,
+only-partially-reversible spend, unlike the rate limiter.
 
 `has_budget_remaining`'s breaker wraps only the Redis `GET` (`_read`), not
 the comparison against `monthly_budget_usd` — same reasoning as
-`RedisRateLimiterAdapter` (docs/decisions.md ADR-017): a bug in the
-comparison must not be mistaken for "Redis is down" and count against the
-*shared* breaker, which would wrongly degrade the rate limiter too.
+`RedisRateLimiterAdapter` (ADR-017).
 """
 
 from __future__ import annotations
@@ -72,12 +70,9 @@ class RedisBudgetAdapter:
             await self._breaker.call(_op)
         except (CircuitOpenError, redis.RedisError, OSError) as exc:
             # Best-effort sync only — Postgres (already written before this
-            # call; see ChatCompletionUseCase.execute) is the source of
-            # truth. A missed sync self-heals on the next warm-start pass at
-            # startup, or undercounts the fast-path check until then, which
-            # is the safe direction: it can only make admission too
-            # permissive, never wrongly reject a request that should have
-            # been allowed.
+            # call) is the source of truth. A missed sync self-heals on the
+            # next warm-start, or undercounts the fast-path check until
+            # then — the safe direction, since it can only over-admit.
             logger.warning(
                 "budget_record_spend_redis_unavailable key=%s err=%s",
                 virtual_key.virtual_key,

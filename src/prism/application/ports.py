@@ -27,10 +27,9 @@ class ProviderCompletion:
 @dataclass(frozen=True, slots=True)
 class ProviderStreamChunk:
     """One parsed SSE event from a streaming provider call. `usage` is
-    non-`None` only on the final chunk (docs/roadmap.md Milestone 3) — the
-    mock providers always include it there; a real provider that omits it
-    (docs/roadmap.md "Beyond the Capstone" §6) means every chunk's `usage`
-    stays `None` and the use case records cost 0 with a logged warning."""
+    non-`None` only on the final chunk — the mock providers always include it
+    there; a real provider that omits it means every chunk's `usage` stays
+    `None` and the use case records cost 0 with a logged warning."""
 
     raw: dict[str, Any]
     usage: Usage | None = None
@@ -56,28 +55,20 @@ class ProviderPort(Protocol):
     ) -> AsyncGenerator[ProviderStreamChunk, None]:
         """Opens a streaming chat completion, yielding one `ProviderStreamChunk`
         per upstream SSE event, stopping (`StopAsyncIteration`) on the
-        upstream's own `data: [DONE]` — DONE-handling is entirely
-        gateway-owned, not upstream-byte-dependent, so a real provider's
-        exact termination framing never leaks past this port.
+        upstream's own `data: [DONE]` — DONE-handling is gateway-owned, so a
+        real provider's exact termination framing never leaks past this port.
 
-        Must raise `UpstreamError` (docs/decisions.md ADR-018, `retryable`
-        set per the same classification `complete` uses) if the connection
-        or initial response status indicates failure *before* the first
-        chunk is yielded. `ChatCompletionUseCase.prepare_stream` treats
-        pulling that first chunk as the commit point: once it succeeds, any
-        later exception from this iterator is a mid-stream failure and must
-        never be retried or failed over (that would splice two providers'
-        partial outputs — PRISM_PROBLEM_STATEMENT.md §Avoid These Mistakes)
-        — it is instead surfaced to the client as one terminal SSE error
-        event by `ChatCompletionUseCase.forward_stream`.
+        Must raise `UpstreamError` (ADR-018, same `retryable` classification
+        as `complete`) for a failure *before* the first chunk is yielded —
+        that first chunk is the commit point past which a failure is
+        mid-stream, not retryable (PRISM_PROBLEM_STATEMENT.md §Avoid These
+        Mistakes; see `ChatCompletionUseCase.forward_stream`).
 
-        Typed as `AsyncGenerator`, not the narrower `AsyncIterator`, on
-        purpose: `ChatCompletionUseCase.forward_stream` calls `.aclose()` on
-        the still-open tail of this generator when the real client
-        disconnects mid-stream, to deterministically close the underlying
-        upstream connection rather than leaving it to garbage collection.
-        Every implementation (this port's real adapter and every test fake)
-        is an `async def` generator function for exactly this reason.
+        Typed as `AsyncGenerator`, not `AsyncIterator`, because
+        `forward_stream` calls `.aclose()` on the still-open tail when the
+        real client disconnects mid-stream, to deterministically close the
+        upstream connection. Every implementation must be an `async def`
+        generator function for exactly this reason.
         """
         ...
 
@@ -119,22 +110,16 @@ class BudgetPort(Protocol):
 
 class AccountingPort(Protocol):
     """Durable Postgres bookkeeping for one completed request. `record_success`
-    combines what used to be two separately-committed writes (the usage
-    aggregate increment and the request log insert) into one atomic
-    transaction — either both land or neither does (docs/decisions.md
-    ADR-016). Only ever called for completed transactions (`status` in {"ok",
-    "cache_hit", "upstream_error"}) — rejections are never passed here
-    (ADR-013).
+    combines the usage aggregate increment and the request log insert into
+    one atomic transaction (ADR-016). Only ever called for completed
+    transactions (`status` in {"ok", "cache_hit", "upstream_error"}) —
+    rejections are never passed here (ADR-013).
 
-    Both write methods must never raise: the caller already has a real
-    answer from the provider (or a real upstream failure to report) by the
-    time either is called, and a Postgres hiccup on the accounting write is
-    not a reason to throw that away. Implementations catch their own
-    failures, log them, and record them to `ACCOUNTING_WRITE_FAILURES_TOTAL`
-    internally (docs/decisions.md ADR-016) — the same "the adapter owns its
-    own I/O failures" pattern `HttpProviderAdapter` and `RedisBudgetAdapter`
-    already use, kept out of `application/` so this layer stays free of
-    logging/metrics I/O (docs/decisions.md ADR-007)."""
+    Both write methods must never raise — implementations catch their own
+    failures, log them, and record `ACCOUNTING_WRITE_FAILURES_TOTAL`
+    internally (ADR-016), the same "adapter owns its own I/O failures"
+    pattern as `HttpProviderAdapter`/`RedisBudgetAdapter`, kept out of
+    `application/` so this layer stays free of logging/metrics I/O (ADR-007)."""
 
     async def record_success(
         self,
@@ -146,11 +131,10 @@ class AccountingPort(Protocol):
         cache_hit: bool,
     ) -> None:
         """Atomically increments the key's current-month usage aggregate
-        (the single-round-trip `INSERT ... ON CONFLICT DO UPDATE SET
-        spent_usd = spent_usd + EXCLUDED.spent_usd ...` pattern from
-        ADR-002/ADR-005) and inserts the request log row, in one Postgres
-        transaction. Never a read-then-write; concurrent calls for the same
-        key must not lose an update."""
+        (the `INSERT ... ON CONFLICT DO UPDATE` pattern from ADR-002/ADR-005)
+        and inserts the request log row, in one Postgres transaction. Never
+        a read-then-write; concurrent calls for the same key must not lose
+        an update."""
         ...
 
     async def record_upstream_error(self, entry: RequestLogEntry) -> None:
@@ -178,18 +162,15 @@ class EmbeddingPort(Protocol):
 
 
 class CachePort(Protocol):
-    """Split into I/O (`candidates`/`store`/`record_hit`) with the actual
-    hit/miss decision left to `application.cache_decision.CacheDecisionService`
-    on purpose: "cache decision" is one of the flows
-    PRISM_PROBLEM_STATEMENT.md §Technical Requirements explicitly requires be
-    unit-testable without I/O, which only holds if the comparison logic lives
-    outside whatever fetches rows from Postgres (docs/decisions.md ADR-020)."""
+    """Split into I/O (`candidates`/`store`/`record_hit`) with the hit/miss
+    decision left to `application.cache_decision.CacheDecisionService` — kept
+    unit-testable without I/O per PRISM_PROBLEM_STATEMENT.md §Technical
+    Requirements (ADR-020)."""
 
     async def candidates(self, *, virtual_key: str, alias: str) -> list[CacheEntry]:
         """Every stored entry for this `(virtual_key, alias)` pair — no
         similarity comparison here, just the raw fetch. Scoped per key at the
-        query level (never a caller-supplied filter applied after the fact)
-        so a cache hit can never cross a tenant boundary
+        query level so a cache hit can never cross a tenant boundary
         (PRISM_PROBLEM_STATEMENT.md §Avoid These Mistakes)."""
         ...
 
@@ -203,10 +184,8 @@ class CachePort(Protocol):
         response_body: dict[str, Any],
     ) -> None:
         """Persists a new cache entry after a successful (never an error)
-        completion. Best-effort: never raises, same "adapter owns its own
-        I/O failures" pattern `AccountingPort` already uses (ADR-016) — a
-        cache write failing is not a reason to fail a request that already
-        has a real answer."""
+        completion. Best-effort: never raises, same pattern as
+        `AccountingPort` (ADR-016)."""
         ...
 
     async def record_hit(self, entry_id: int) -> None:

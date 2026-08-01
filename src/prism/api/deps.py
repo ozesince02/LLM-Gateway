@@ -40,12 +40,12 @@ def get_current_virtual_key(
     """Resolves `Authorization: Bearer <virtual-key>` against the in-memory
     key dict (docs/API_CONTRACT.md §Authentication) — a plain dict lookup, no
     DB round trip on the hot path, even though the same keys are also synced
-    into Postgres at startup for FK integrity (docs/decisions.md: Virtual Key
-    Storage decision).
+    into Postgres at startup for FK integrity (Virtual Key Storage decision,
+    docs/decisions.md).
 
     Deliberately does not distinguish "missing header" / "unknown key" /
-    "disabled key" in the response body — that distinction is an enumeration
-    oracle an attacker could use to fingerprint valid keys."""
+    "disabled key" — an enumeration oracle an attacker could use to
+    fingerprint valid keys."""
     if authorization is None or not authorization.startswith("Bearer "):
         raise AuthenticationError()
     key_value = authorization.removeprefix("Bearer ").strip()

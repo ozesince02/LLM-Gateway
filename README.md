@@ -7,10 +7,10 @@ tokens twice, fails over across providers on outage or rate limit, streams token
 meters every dollar spent — all behind the same `/v1/chat/completions` contract, whichever model
 actually answers.
 
-This is a capstone project. `PRISM_PROBLEM_STATEMENT.md` is the fixed assignment; `docs/roadmap.md`
-adapts it into concrete, stack-specific milestones, and `docs/decisions.md` records every
-architectural decision (and its alternatives) made along the way — including a deliberate scope
-expansion in Milestone 5, described below, that goes beyond what the assignment requires.
+This is a capstone project. `PRISM_PROBLEM_STATEMENT.md` is the fixed assignment; `docs/decisions.md`
+records every architectural decision (and its alternatives) made along the way — including a
+deliberate scope expansion in Milestone 5, described below, that goes beyond what the assignment
+requires.
 
 ## Table of Contents
 
@@ -186,8 +186,8 @@ fails loudly rather than serving with a broken config.
 ## Product UI (Marketing Site, Self-Service Accounts, Dashboards)
 
 Milestone 5's Must Have bar is just three read-only admin APIs and a bare Jinja2 console — that
-alone would satisfy grading (`docs/roadmap.md`, ADR-025/ADR-026 in `docs/decisions.md`). This
-project deliberately goes further, as a portfolio/resume decision, not a grading requirement:
+alone would satisfy grading (ADR-025/ADR-026 in `docs/decisions.md`). This project deliberately
+goes further, as a portfolio/resume decision, not a grading requirement:
 
 | Route | Auth | What it is |
 |---|---|---|
@@ -290,8 +290,7 @@ Full expectations for each: `docs/EVALUATION_GUIDE.md`. A full run against a fre
 with results and explanations, is captured in **`docs/VERIFICATION_REPORT.md`** — smoke test 17
 passed/1 documented WARN/0 failed, load test zero over-admission with cost reconciling exactly,
 routing eval **85.0%** accuracy, and a live failure-drill (down/slow/flaky/restored) with the
-resulting request-log rows and metrics. A step-by-step, pre-verified recording script for the demo
-video is in **`docs/DEMO_SCRIPT.md`**.
+resulting request-log rows and metrics.
 
 ## Observability
 
@@ -323,11 +322,6 @@ video is in **`docs/DEMO_SCRIPT.md`**.
     never a read-then-write, with the usage increment and the request-log insert in one Postgres
     transaction — no lost updates under concurrency (proven against real Postgres in
     `tests/integration_infra`).
-- **`docs/roadmap.md`** — how the assignment was adapted into milestones, and each milestone's
-  actual verification record.
-- **`docs/learning_notes.md`** / **`docs/interview_questions.md`** — the concepts behind each
-  decision, and how to defend it out loud.
-
 ## Project Structure
 
 ```
@@ -367,8 +361,9 @@ Named, accepted simplifications — not accidental gaps:
 - **Pricing page is informational only** — every self-registered key gets the same default tier
   regardless of which card is read; there's no billing system behind it.
 - **No real provider integration tested** — verified entirely against the two provided mock
-  providers, per the assignment's own scope. See `docs/roadmap.md` §Beyond the Capstone for the
-  checklist to follow before pointing this at a real, metered provider.
+  providers, per the assignment's own scope. Pointing this at a real, metered provider would need a
+  documented pre-production checklist (provider-name-prefix resolution revisited per ADR-010, real
+  timeout/retry tuning, real error-shape validation) that hasn't been written yet.
 
 ## Milestone Status
 
@@ -379,17 +374,16 @@ Named, accepted simplifications — not accidental gaps:
 | 2 | Keys, limits, budgets | Done |
 | 3 | Streaming & reliability | Done |
 | 4 | Semantic intelligence (cache + `auto` router) | Done |
-| 5 | Admin console, self-service product UI, verification | Admin APIs/console, product UI, and full scripted verification done (`docs/VERIFICATION_REPORT.md`); demo video recording is the one remaining manual step (script ready: `docs/DEMO_SCRIPT.md`) |
+| 5 | Admin console, self-service product UI, verification | Admin APIs/console, product UI, and full scripted verification done (`docs/VERIFICATION_REPORT.md`); demo video recording is the one remaining manual step |
 | 6 | Optional Good-to-Have pass | Not started |
 
-Full detail and verification evidence per milestone: `docs/roadmap.md`.
+Full verification evidence: `docs/VERIFICATION_REPORT.md` and `docs/TESTING.md`.
 
 ## Roadmap: Beyond This Project
 
 The current UI (marketing site, dashboard, admin console) is deliberately server-rendered Jinja2 +
 vanilla JS (ADR-008) — the right call for this capstone, where console polish isn't graded. The
 plan, once the gateway and this UI pass are both fully verified, is to rebuild the frontend layer on
-a modern, in-demand framework (Next.js is the leading candidate) as a separate later phase. What
-that would actually involve — splitting FastAPI into a pure JSON API, a cross-origin session/auth
-story, converting the HTML-form endpoints to JSON — is written up in `docs/roadmap.md` §Future UI
-Migration.
+a modern, in-demand framework (Next.js is the leading candidate) as a separate later phase. That
+would mean splitting FastAPI into a pure JSON API, working out a cross-origin session/auth story, and
+converting the HTML-form endpoints to JSON — not yet written up in detail.

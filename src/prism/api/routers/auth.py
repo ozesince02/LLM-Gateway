@@ -1,7 +1,6 @@
-"""Self-service account registration/login/logout (docs/decisions.md
-ADR-026, Milestone 5 UI expansion) — session-cookie authenticated, entirely
-separate from both the data-plane's virtual-key bearer auth and the admin
-plane's static token (ADR-009).
+"""Self-service account registration/login/logout (ADR-026) — session-cookie
+authenticated, entirely separate from both the data-plane's virtual-key
+bearer auth and the admin plane's static token (ADR-009).
 
 Registration provisions one starter virtual key immediately, written to
 Postgres *and* directly into `app.state.virtual_keys` (ADR-026 point 3) so it
@@ -71,9 +70,8 @@ async def register(request: Request, email: str = Form(...), password: str = For
         account_id=account.id,
     )
     await account_repo.create_virtual_key_for_account(account_id=account.id, key=first_key)
-    # ADR-026 point 3: the in-memory hot-path dict is what get_current_virtual_key
-    # (data-plane auth) actually reads — without this, the new key would 401
-    # until the next gateway restart re-synced from Postgres.
+    # get_current_virtual_key reads this in-memory dict, not Postgres — without
+    # this, the new key would 401 until the next restart re-synced (ADR-026 pt 3).
     request.app.state.virtual_keys[first_key.virtual_key] = first_key
 
     ACCOUNT_REGISTRATIONS_TOTAL.labels(outcome="created").inc()

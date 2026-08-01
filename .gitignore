@@ -9,3 +9,13 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 *.egg-info/
+
+# Personal working notes — not part of the public submission.
+CLAUDE.md
+.claude/
+docs/definition_of_done.md
+docs/DEMO_SCRIPT.md
+docs/interview_questions.md
+docs/learning_notes.md
+docs/roadmap.md
+study/

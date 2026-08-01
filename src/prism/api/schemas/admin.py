@@ -1,9 +1,8 @@
 """Pydantic response models for the read-only admin/dashboard reporting
-endpoints (docs/API_CONTRACT.md §4-6, docs/decisions.md ADR-025). Wire shapes
-match the contract's documented examples exactly (`key`, `from`, `to`) even
-though the domain/repository layer uses different field names (`virtual_key`,
-`period_from`, `period_to`) — Pydantic lives here, at the edge, same
-convention as `schemas/chat.py` (docs/decisions.md ADR-007).
+endpoints (docs/API_CONTRACT.md §4-6, ADR-025). Wire shapes match the
+contract's documented examples exactly (`key`, `from`, `to`) even though the
+domain/repository layer uses different field names — Pydantic lives here, at
+the edge, same convention as `schemas/chat.py` (ADR-007).
 """
 
 from __future__ import annotations

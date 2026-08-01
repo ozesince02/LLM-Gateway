@@ -27,16 +27,12 @@ class UnknownModelError(PrismError):
 class UpstreamError(PrismError):
     """A provider call failed (non-2xx, timeout, or malformed response).
 
-    `retryable` (docs/decisions.md ADR-018) says whether the *same* provider
-    is worth trying again with backoff, as opposed to moving straight to the
-    next candidate in the alias's fallback chain. Set by whichever adapter
-    raises this — only the adapter that made the call knows whether the
-    failure looked transient (a timeout, a connection error, a generic 5xx)
-    or a clear signal that this provider specifically won't succeed right
-    now (429 rate-limited, 503 down) or has a data problem (malformed body).
-    `ChatCompletionUseCase` is the only thing that reads this flag; if every
-    candidate in the chain is exhausted, the last `UpstreamError` still
-    surfaces as a gateway 502 exactly as before this flag existed."""
+    `retryable` (ADR-018) says whether the *same* provider is worth trying
+    again with backoff, vs. moving straight to the next candidate in the
+    alias's fallback chain. Set by whichever adapter raises this — only it
+    knows whether the failure looked transient (timeout, connection error,
+    generic 5xx) or a clear "won't succeed right now" signal (429, 503) or a
+    data problem (malformed body)."""
 
     def __init__(self, provider_name: str, message: str, *, retryable: bool = True):
         self.provider_name = provider_name
@@ -57,9 +53,8 @@ class AuthenticationError(PrismError):
 class ModelNotAllowedError(PrismError):
     """The caller's virtual key does not have `model` on its allowlist.
     Raised *before* alias resolution is attempted (docs/architecture.md's
-    fixed check order) — a disallowed, nonexistent alias is rejected the same
-    way as a disallowed, real one, so this response never confirms which
-    aliases exist system-wide to a caller not entitled to use them."""
+    fixed check order) — a nonexistent alias is rejected the same way as a
+    disallowed real one, so the response never confirms which aliases exist."""
 
     def __init__(self, model: str):
         self.model = model

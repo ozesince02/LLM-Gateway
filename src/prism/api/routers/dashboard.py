@@ -1,8 +1,7 @@
-"""Self-service tenant dashboard (docs/decisions.md ADR-026, Milestone 5 UI
-expansion): overview stats, the signed-in account's own keys, recent
-requests, and cache hit rate — the tenant-facing equivalent of the admin
-console, scoped strictly to `virtual_key IN (this account's own keys)`
-instead of "all tenants".
+"""Self-service tenant dashboard (ADR-026): overview stats, the signed-in
+account's own keys, recent requests, and cache hit rate — the tenant-facing
+equivalent of the admin console, scoped strictly to `virtual_key IN (this
+account's own keys)` instead of "all tenants".
 """
 
 from __future__ import annotations

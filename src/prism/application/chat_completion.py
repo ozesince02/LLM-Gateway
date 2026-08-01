@@ -1,52 +1,16 @@
-"""The chat-completion use case: orchestrates auth-adjacent enforcement
-(allowlist, rate limit, budget), the provider call (with retry + failover),
-cost computation, and durable accounting. No FastAPI, no Redis client, no
-SQLAlchemy session, no logging here — those live in api/ and infrastructure/,
-so this class can be unit tested with fakes for every port (see
-tests/unit/test_chat_completion_use_case.py).
+"""The chat-completion use case: allowlist/rate-limit/budget, the provider
+call with retry+failover, cost computation, durable accounting. No FastAPI,
+Redis, or SQLAlchemy imports here — testable against fakes for every port
+(ADR-007, tests/unit/test_chat_completion_use_case.py).
 
-Milestone 3 scope (docs/roadmap.md): retry with exponential backoff and
-failover across an alias's fallback chain, for both non-streaming (`execute`)
-and streaming (`prepare_stream` + `forward_stream`) requests. Milestone 2's
-scope (allowlist, rate limit, budget, atomic accounting) is unchanged and
-still runs first, in the same fixed order, for both paths.
+Fixed check order: allowlist -> rate limit -> budget -> resolve alias/provider
+chain -> call upstream. See docs/architecture.md for the full flow; ADR-013
+is why a rejection always raises before any persistence call.
 
-Fixed check order (docs/architecture.md): allowlist -> rate limit -> budget
--> resolve alias/provider chain -> call upstream (with retry/failover). Each
-rejection raises *before* any persistence call, which is what makes ADR-013
-("rejections are observed via metrics/logs, never written to Postgres") true
-by construction rather than something every call site has to remember.
-
-Retry + failover (docs/decisions.md ADR-018): `_call_with_resilience` and
-`_open_stream_with_resilience` walk the alias's `[primary, *fallbacks]` chain.
-For each candidate, a failure classified `retryable=True` (a timeout, a
-connection error, a generic 500) is retried against the *same* candidate up
-to `RetryPolicy.max_attempts` times with exponential backoff; a
-`retryable=False` failure (429 rate-limited, 502/503/504 down/unavailable, a
-malformed response) or an exhausted retry budget advances to the next
-candidate immediately. This orchestration lives here, in the application
-layer, not in `HttpProviderAdapter` — "which provider, how many times" is a
-policy decision this project wants testable against fakes with no real HTTP,
-no real timers (ADR-007); the adapter's only job is to make one call and
-classify its own failure.
-
-Streaming's two-phase split (`prepare_stream` then `forward_stream`) exists
-because retry/failover must never touch bytes already forwarded to the real
-client — that would splice two providers' partial outputs together, which
-PRISM_PROBLEM_STATEMENT.md §Avoid These Mistakes explicitly forbids. Pulling
-the *first* chunk from a candidate is the commit point: failures before it
-are retry/failover-eligible exactly like the non-streaming path (nothing has
-reached the client yet); any exception raised while pulling a *later* chunk,
-inside `forward_stream`, is instead surfaced as one terminal SSE error event.
-
-Milestone 4 scope (docs/roadmap.md, docs/decisions.md ADR-020/ADR-021/
-ADR-022): a semantic cache and the `auto` alias, both non-streaming only —
-streaming requests skip the cache entirely (ADR-021) and `prepare_stream`
-only ever needs the `auto`-classification half of this milestone, not the
-cache. `_resolve_target` turns `"auto"` into a concrete, resolvable alias
-*before* either the cache lookup or the retry/failover chain ever sees it —
-both of Milestone 2/3's existing machinery keep working against a plain
-alias string exactly as before, unaware that classification ever happened.
+Retry + failover: ADR-018. Streaming's two-phase split (prepare_stream /
+forward_stream): ADR-018 (the streaming commit point) and
+PRISM_PROBLEM_STATEMENT.md §Avoid These Mistakes. Semantic cache +
+`auto` alias: ADR-020/021/022.
 """
 
 from __future__ import annotations
@@ -99,23 +63,14 @@ class ChatCompletionResult:
     route: RouteDecision
     cost: Cost
     cache_status: str  # "hit" | "miss"
-    # True only when this request's key had caching enabled and a lookup
-    # actually ran — lets api/routers/chat.py record
-    # prism_cache_lookups_total without conflating "disabled" with "looked
-    # up and missed" (both report cache_status="miss" otherwise).
+    # True only when caching was enabled and a lookup actually ran — lets
+    # api/routers/chat.py distinguish "disabled" from "looked up and missed".
     cache_lookup_attempted: bool = False
-    # True when a cache-enabled key's lookup raised (an embedding-model or
-    # Postgres hiccup) instead of completing — distinct from a genuine
-    # miss. docs/decisions.md ADR-024: this degrades to "proceed as if it
-    # were a miss" rather than failing the request, and this field is what
-    # lets api/routers/chat.py record that degradation instead of it being
-    # indistinguishable from an ordinary miss.
+    # True when a cache-enabled key's lookup raised instead of completing —
+    # degrades to a miss rather than failing the request (ADR-024).
     cache_lookup_failed: bool = False
-    # Set only when the caller's request.model was "auto" — the alias it
-    # classified to (docs/decisions.md ADR-022). None for a literal
-    # fast/smart request. api/routers/chat.py reads this to record
-    # prism_auto_route_decisions_total without the use case importing
-    # metrics itself (docs/decisions.md ADR-007).
+    # Set only when request.model was "auto" — the alias it classified to
+    # (ADR-022). None for a literal fast/smart request.
     auto_alias: str | None = None
 
 
@@ -144,8 +99,7 @@ class StreamHandle:
     route_reason: str
     virtual_key: VirtualKey
     requested_model: str
-    # Mirrors ChatCompletionResult.auto_alias — set only when requested_model
-    # was "auto" (docs/decisions.md ADR-022).
+    # Mirrors ChatCompletionResult.auto_alias (ADR-022).
     auto_alias: str | None = None
 
 
@@ -182,11 +136,10 @@ class ChatCompletionUseCase:
         self._routing_service = routing_service
 
     async def _resolve_target(self, request: ChatCompletionRequest) -> tuple[str, str | None]:
-        """Turns `"auto"` into a concrete alias via `RoutingService`
-        (docs/decisions.md ADR-022); any other value passes through
-        unchanged. Returns `(alias, auto_reason)` — `auto_reason` is `None`
-        for a literal `fast`/`smart` request, so callers can tell the two
-        cases apart without re-checking `request.model == "auto"`."""
+        """Turns `"auto"` into a concrete alias via `RoutingService` (ADR-022);
+        any other value passes through unchanged. Returns `(alias,
+        auto_reason)` — `auto_reason` is `None` for a literal `fast`/`smart`
+        request."""
         if request.model != "auto":
             return request.model, None
         decision = await self._routing_service.classify(last_user_message(request.messages))
@@ -222,21 +175,15 @@ class ChatCompletionUseCase:
     async def _admit_or_raise(
         self, request: ChatCompletionRequest, virtual_key: VirtualKey
     ) -> None:
-        # Allowlist is checked against the raw alias string as sent, before
-        # any attempt to resolve it — an unrecognized alias is rejected the
-        # same way as a disallowed real one, so this never confirms which
-        # aliases exist system-wide to a caller not entitled to use them.
+        # Checked against the raw alias string, before resolution — an
+        # unrecognized alias is rejected the same way as a disallowed real one.
         if not virtual_key.allows_model(request.model):
             raise ModelNotAllowedError(request.model)
         if not await self._rate_limiter.admit(virtual_key):
             raise RateLimitExceededError(virtual_key.virtual_key)
-        # Runs — and can reject — before the cache lookup even exists as a
-        # concept here, which means a key with zero budget left is rejected
-        # even for a prompt that would have been a free ($0) cache hit.
-        # Examined and deliberately kept this way, not an oversight
-        # (docs/decisions.md ADR-024 point 4): admission is meant to be one
-        # uniform, cache-independent gate, not a rule with a "but this one
-        # would've been free" exception threaded through it.
+        # Runs before the cache lookup exists as a concept — a key with zero
+        # budget is rejected even for what would've been a free cache hit,
+        # a deliberate uniform gate, not an oversight (ADR-024 point 4).
         if not await self._budget.has_budget_remaining(virtual_key):
             raise BudgetExceededError(virtual_key.virtual_key, virtual_key.monthly_budget_usd)
 
@@ -250,11 +197,9 @@ class ChatCompletionUseCase:
         started = time.monotonic()
 
         # Cache lookup only for non-streaming requests with caching enabled
-        # for this key (docs/decisions.md ADR-021 — streaming skips the
-        # cache entirely; `prepare_stream` never calls this method). A
-        # `similarity_threshold` of `None` on an "enabled" key is treated as
-        # disabled rather than crashing the comparison below — seed data
-        # always pairs the two, but nothing enforces that at the type level.
+        # (ADR-021 — streaming skips the cache; `prepare_stream` never calls
+        # this method). A `None` similarity_threshold on an "enabled" key is
+        # treated as disabled rather than crashing the comparison below.
         cache_enabled = (
             virtual_key.semantic_cache.enabled
             and virtual_key.semantic_cache.similarity_threshold is not None
@@ -271,13 +216,9 @@ class ChatCompletionUseCase:
                     virtual_key=virtual_key.virtual_key, alias=alias
                 )
             except Exception:
-                # Best-effort, same as every other cache/accounting I/O path
-                # in this codebase (ADR-016, ADR-020, ADR-024): an
-                # embedding-model or Postgres hiccup on the *read* side
-                # degrades to "proceed as an ordinary cache miss" rather
-                # than failing a request that would otherwise succeed
-                # cleanly — skipping the cache is always a safe fallback,
-                # unlike skipping allowlist/rate-limit/budget would be.
+                # Best-effort, like every cache/accounting I/O path here
+                # (ADR-016, ADR-020, ADR-024): a read-side hiccup degrades to
+                # an ordinary cache miss rather than failing the request.
                 logger.warning(
                     "cache_lookup_failed request_id=%s virtual_key=%s alias=%s",
                     request_id,
@@ -301,12 +242,10 @@ class ChatCompletionUseCase:
                 alias, request.messages
             )
         except UpstreamError as exc:
-            # Reached at least one provider, so this is a completed
-            # transaction, not an admission-time rejection (ADR-013) — it
-            # gets a log row. `record_upstream_error` never raises
-            # (AccountingPort's contract), so the original UpstreamError is
-            # always what the caller sees, regardless of whether the write
-            # succeeded.
+            # Reached a provider, so this is a completed transaction, not an
+            # admission-time rejection (ADR-013) — it gets a log row.
+            # `record_upstream_error` never raises, so the original
+            # UpstreamError is always what the caller sees.
             await self._accounting.record_upstream_error(
                 RequestLogEntry(
                     request_id=request_id,
@@ -332,11 +271,9 @@ class ChatCompletionUseCase:
         cost = compute_cost(completion.usage, price)
         route_reason = f"{auto_reason}; {chain_reason}" if auto_reason else chain_reason
 
-        # Postgres is the durable, atomic source of truth; the Redis fast-path
-        # counter is synced immediately after, so the next request's
-        # admission check sees this spend (docs/decisions.md ADR-003).
-        # `record_success` never raises (AccountingPort's contract) — the
-        # caller below always gets its result even if this write failed.
+        # Postgres is the durable source of truth; Redis is synced right
+        # after so the next admission check sees this spend (ADR-003).
+        # `record_success` never raises — the result below is always returned.
         await self._accounting.record_success(
             virtual_key,
             cost,
@@ -359,19 +296,15 @@ class ChatCompletionUseCase:
             ),
             cache_hit=False,
         )
-        # Best-effort Redis fast-path sync — RedisBudgetAdapter already never
-        # raises on its own (docs/decisions.md ADR-003), so this is safe as a
-        # direct call too.
+        # Best-effort Redis fast-path sync — never raises (ADR-003).
         await self._budget.record_spend(virtual_key, cost)
 
         if cache_enabled and not cache_lookup_failed:
-            # Only ever reached after a *successful* completion — errors
-            # are never cached (PRISM_PROBLEM_STATEMENT.md §7). Best-effort,
-            # never raises (CachePort's contract, same as AccountingPort).
-            # Skipped if the lookup already failed above: without a real
-            # `query_embedding` there's nothing valid to store, and a key
-            # whose cache just proved flaky this request is not the moment
-            # to try writing to it again.
+            # Only reached after a successful completion — errors are never
+            # cached (PRISM_PROBLEM_STATEMENT.md §7). Best-effort, never
+            # raises. Skipped if the lookup already failed: no valid
+            # `query_embedding` to store, and a just-flaky cache isn't worth
+            # writing to again this request.
             assert query_text is not None and query_embedding is not None
             await self._cache_port.store(
                 virtual_key=virtual_key.virtual_key,
@@ -401,11 +334,10 @@ class ChatCompletionUseCase:
         request_id: str,
         started: float,
     ) -> ChatCompletionResult:
-        # No real provider served this — "cache" isn't a configured
-        # Provider, just a clear, honest label for the header/log
-        # (docs/DATA_MODEL.md §Request Log Entry explicitly nulls
-        # resolved_provider/resolved_model for cache hits; RouteDecision
-        # still needs *some* string for the required x-prism-provider header).
+        # No real provider served this — "cache" isn't a configured Provider,
+        # just a label for the header/log (docs/DATA_MODEL.md §Request Log
+        # Entry nulls resolved_provider/resolved_model for cache hits;
+        # RouteDecision still needs a string for the x-prism-provider header).
         route = RouteDecision(provider_name="cache", model=alias, is_fallback=False)
         cost = Cost(usd=0.0)
         usage = Usage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
@@ -567,29 +499,20 @@ class ChatCompletionUseCase:
     async def forward_stream(self, handle: StreamHandle) -> AsyncIterator[bytes]:
         """Forwards the already-committed stream to the real client as SSE,
         capturing usage from the final chunk for accounting. Any exception
-        raised anywhere below the first `yield` — pulling a later chunk, or
-        computing cost/writing accounting once the stream itself finished
-        cleanly — is treated identically as a mid-stream failure: bytes have
-        already reached the client, so retry/failover is off the table
-        (would splice two providers' partial outputs), and the caller gets
-        one terminal SSE error event instead of a crashed connection.
+        below the first `yield` — a later chunk failing, or cost/accounting
+        failing after a clean stream — is treated as a mid-stream failure:
+        bytes already reached the client, so retry/failover is off the table
+        (ADR-018), and the caller gets one terminal SSE error event.
 
-        The `finally` guarantees `handle.remaining.aclose()` runs on every
-        exit path, including a real client disconnecting mid-stream — that
-        arrives here as `GeneratorExit`, which `except Exception` below does
-        *not* catch (by design: `GeneratorExit`/`CancelledError` derive from
-        `BaseException`, and treating a client hanging up as an
-        "upstream_error" would be wrong). Without the `finally`, a
-        disconnect would leave the still-open upstream connection to
-        non-deterministic garbage collection instead of closing it now
-        (docs/decisions.md ADR-018).
+        The `finally` closes `handle.remaining` on every exit path, including
+        a client disconnect (`GeneratorExit`, a `BaseException` — deliberately
+        *not* caught by `except Exception` below, since that's not an
+        upstream_error).
 
-        The client-facing error message is a fixed, generic string, never
-        `str(exc)` — matching the same "detail in the log, not the response"
-        rule `error_handlers.py`'s non-streaming `UpstreamError` handler
-        already applies; `str(exc)` can contain an internal provider URL or
-        raw upstream response body, which has no business reaching an
-        untrusted caller.
+        The client-facing error message is fixed and generic, never
+        `str(exc)` — same "detail in the log, not the response" rule as
+        `error_handlers.py`'s non-streaming handler; `str(exc)` can leak an
+        internal provider URL or raw response body.
         """
         final_usage: Usage | None = handle.first_chunk.usage
         try:
@@ -603,11 +526,10 @@ class ChatCompletionUseCase:
 
                 latency_ms = (time.monotonic() - handle.started) * 1000
                 if final_usage is None:
-                    # A real provider that omits usage on streams unless
-                    # explicitly asked (docs/roadmap.md "Beyond the
-                    # Capstone" §6) — the mock never does this. Content
-                    # already reached the client, so this is a documented,
-                    # logged gap, not a reason to error the stream.
+                    # A real provider can omit usage on streams unless
+                    # explicitly asked; the mock never does this. Content
+                    # already reached the client, so this is a logged gap,
+                    # not a reason to error the stream.
                     logger.warning("stream_missing_usage request_id=%s", handle.request_id)
                     final_usage = Usage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
                     cost = Cost(usd=0.0)
@@ -639,10 +561,10 @@ class ChatCompletionUseCase:
                 )
                 await self._budget.record_spend(handle.virtual_key, cost)
             except Exception as exc:
-                # Covers both a provider dying mid-stream *and* a bug/config
-                # error in the cost-computation/accounting tail above — both
-                # happen after real content already reached the client, so
-                # both get the same graceful, no-retry degrade.
+                # Covers both a provider dying mid-stream and a bug/config
+                # error in the accounting tail above — both happen after
+                # content already reached the client, so both degrade the
+                # same way.
                 logger.warning(
                     "mid_stream_failure request_id=%s provider=%s error=%s",
                     handle.request_id,

@@ -1,24 +1,17 @@
-"""Redis-backed `RateLimiterPort`: fixed-window request counting
-(docs/decisions.md ADR-003 — precision corrected from "sliding" to "fixed"
-window; true sliding window is a named future enhancement in
-docs/roadmap.md).
+"""Redis-backed `RateLimiterPort`: fixed-window request counting (ADR-003 —
+precision corrected from "sliding" to "fixed" window).
 
 `INCR` is atomic on its own; `EXPIRE` is only set on the first increment of
 each window, so a crash between the two just risks a key without a TTL (a
-minor Redis-memory leak, not a counting race) — this is the exact two-call
-shape docs/decisions.md ADR-003 already documented, not a Lua script.
+minor Redis-memory leak, not a counting race) — the exact two-call shape
+ADR-003 documents, not a Lua script.
 
-Fails *open* on a Redis outage (docs/decisions.md ADR-012): a bounded,
-self-correcting burst of extra traffic during an outage costs nothing
-compared to what fully rejecting every request gateway-wide would cost.
+Fails *open* on a Redis outage (ADR-012).
 
 The breaker wraps *only* the Redis calls (`_increment`), not the comparison
-against `requests_per_minute` — that comparison runs after `breaker.call`
-returns, deliberately outside the try/except. If it wrapped the comparison
-too, a bug in that one line would look, to the breaker, indistinguishable
-from Redis being down, and would count against the *shared* breaker's
-failure threshold — silently degrading the budget check too, for a reason
-that has nothing to do with Redis (docs/decisions.md ADR-017).
+against `requests_per_minute` — kept outside the try/except so a bug in that
+comparison can't look, to the breaker, indistinguishable from Redis being
+down and count against the *shared* breaker's failure threshold (ADR-017).
 """
 
 from __future__ import annotations

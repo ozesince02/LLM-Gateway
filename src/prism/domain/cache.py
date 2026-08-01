@@ -1,14 +1,11 @@
 """Pure math for the semantic cache and the `auto` router's classifier — no
 I/O, no framework, nothing but arithmetic on embedding vectors, so it is
 directly unit-testable without a real model or a database
-(PRISM_PROBLEM_STATEMENT.md §Technical Requirements: "Provide automated tests
-for critical flows... cache decision").
+(PRISM_PROBLEM_STATEMENT.md §Technical Requirements).
 
-`math.fsum`/`**0.5` rather than numpy: these vectors are short (384 floats for
-`all-MiniLM-L6-v2`) and this runs once per candidate on a per-key candidate
-set that's small by construction (docs/decisions.md ADR-020) — reaching for
-numpy here would be a dependency this pure function doesn't need, even though
-numpy is already installed transitively via sentence-transformers.
+`math.fsum`/`**0.5` rather than numpy: these vectors are short and this runs
+on a per-key candidate set that's small by construction (ADR-020) — numpy
+would be a dependency this pure function doesn't need.
 """
 
 from __future__ import annotations
@@ -44,16 +41,13 @@ def cosine_similarity(a: Sequence[float], b: Sequence[float]) -> SimilarityScore
 
 def last_user_message(messages: list[dict[str, Any]]) -> str:
     """The text representation used for both the semantic cache's key scope
-    and the `auto` router's classification input (docs/decisions.md
-    ADR-021): the most recent `"role": "user"` message's content.
+    and the `auto` router's classification input (ADR-021): the most recent
+    `"role": "user"` message's content.
 
-    Deliberately the *last* user message, not the full conversation —
-    correctly matches the graded single-turn paraphrase pairs
-    (`req_cache_a1`/`a2`, `b1`/`b2`); the documented tradeoff is that two
-    conversations sharing the same last message but different prior
-    context could theoretically share a cache entry (`req_multiturn` in
-    `data/sample_requests.jsonl` exists to make you think about, and
-    document, exactly this choice — not to grade a specific answer).
+    Deliberately the *last* user message, not the full conversation — the
+    documented tradeoff (see ADR-021) is that two conversations sharing the
+    same last message but different prior context could theoretically share
+    a cache entry.
 
     Empty string if no user message exists — defensive: the API schema
     already requires at least one message, but this stays correct even if

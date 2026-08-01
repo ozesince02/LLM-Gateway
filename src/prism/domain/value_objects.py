@@ -1,9 +1,9 @@
 """Domain value objects: immutable, no identity, defined purely by their values.
 
 Plain `dataclasses`, not Pydantic models — the domain layer must not depend on
-any framework (see docs/decisions.md ADR-007). Parsing/validation of untrusted
-input happens at the edges (config loaders, API schemas); by the time a value
-object exists, it is assumed valid.
+any framework (ADR-007). Parsing/validation of untrusted input happens at the
+edges (config loaders, API schemas); by the time a value object exists, it is
+assumed valid.
 """
 
 from __future__ import annotations
@@ -44,10 +44,9 @@ class SimilarityScore:
     """A cosine similarity between two embedding vectors, always in [-1, 1]
     (in practice close to [0, 1] for sentence embeddings of natural-language
     text — see `domain/cache.py`). Kept as a distinct type, not a bare float,
-    for the same reason `Cost` is: a similarity score and an arbitrary float
-    should never be silently interchangeable, and callers comparing a score
-    against a per-key `similarity_threshold` (docs/decisions.md ADR-021)
-    should be comparing two values of the same declared meaning."""
+    for the same reason `Cost` is — callers comparing a score against a
+    per-key `similarity_threshold` (ADR-021) should be comparing two values
+    of the same declared meaning."""
 
     value: float
 
@@ -62,8 +61,7 @@ class SimilarityScore:
 @dataclass(frozen=True, slots=True)
 class RouteDecision:
     """Which provider/model actually served a request, and whether it was a
-    fallback. Milestone 1 only ever produces is_fallback=False (no failover
-    chain yet — see docs/roadmap.md Milestone 3)."""
+    fallback."""
 
     provider_name: str
     model: str

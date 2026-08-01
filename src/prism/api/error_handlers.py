@@ -30,10 +30,8 @@ logger = logging.getLogger(__name__)
 
 def _observe_rejection(reason: str, message: str) -> None:
     """The concrete implementation of ADR-013's "rejections are metrics/logs,
-    not Postgres rows": every rejection handler below calls this instead of
-    writing a request_log row. Kept here in api/, not application/, so the
-    domain/application layers stay framework- and metrics-library-agnostic
-    (docs/decisions.md ADR-007)."""
+    not Postgres rows". Kept here in api/, not application/, so the
+    domain/application layers stay framework/metrics-agnostic (ADR-007)."""
     REJECTIONS_TOTAL.labels(reason=reason).inc()
     logger.info("rejection reason=%s msg=%s", reason, message)
 

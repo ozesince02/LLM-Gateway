@@ -4,14 +4,11 @@ This is an in-memory aggregate built once at startup by
 `prism.config.seed_data` loaders (the infrastructure edge that reads JSON) and
 handed to the application layer as plain, already-validated domain objects.
 
-Provider-for-model resolution (docs/decisions.md ADR-010): a model alias's
-`primary`/`fallbacks` entries are bare model name strings (e.g. "alpha-small"),
-not (provider, model) pairs — docs/DATA_MODEL.md's sample config doesn't pair
-them explicitly. Rather than assume a fixed naming convention (e.g. "split on
-the last hyphen"), we resolve a model name to *whichever configured provider's
-name it is prefixed with*, and fail loudly at load time if that's ambiguous or
-absent — self-consistent with whatever providers happen to be configured,
-not a hardcoded assumption about string shape.
+Provider-for-model resolution (ADR-010): a model alias's `primary`/`fallbacks`
+entries are bare model name strings (e.g. "alpha-small"), not (provider,
+model) pairs. We resolve a model name to *whichever configured provider's
+name it is prefixed with*, failing loudly at load time if that's ambiguous
+or absent — see ADR-010 for why, over a hardcoded naming convention.
 """
 
 from __future__ import annotations
@@ -41,8 +38,6 @@ class GatewayConfig:
         Callers must use an alias (`fast`, `smart`) or `auto` — never a raw
         provider model name (PRISM_PROBLEM_STATEMENT.md §Avoid These
         Mistakes: "Do not let callers hardcode provider model names").
-        `auto` itself is not resolvable here yet (see docs/roadmap.md
-        Milestone 4) and is treated as unknown until then.
         """
         alias = self.model_aliases.get(alias_or_model)
         if alias is None:

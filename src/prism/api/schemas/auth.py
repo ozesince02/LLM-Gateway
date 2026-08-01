@@ -1,6 +1,5 @@
-"""Request bodies for self-service account registration and login
-(docs/decisions.md ADR-026). Pydantic lives here, at the edge — not in the
-domain (docs/decisions.md ADR-007).
+"""Request bodies for self-service account registration and login (ADR-026).
+Pydantic lives here, at the edge — not in the domain (ADR-007).
 """
 
 from __future__ import annotations

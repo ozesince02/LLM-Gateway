@@ -3,21 +3,18 @@ and carry the x-prism-* header contract on every response
 (docs/API_CONTRACT.md).
 
 SSE streaming pass-through, retry-with-backoff and failover across an
-alias's fallback chain (docs/roadmap.md Milestone 3), plus the semantic
-cache and `auto` alias (Milestone 4, docs/decisions.md ADR-020/021/022) —
-both non-streaming only, per ADR-021. Auth happens as a dependency (401
-before the use case ever runs); allowlist/rate-limit/budget/retry/failover/
-cache/routing all live inside `ChatCompletionUseCase` so the whole decision
-chain stays unit testable against fakes (docs/decisions.md ADR-007).
+alias's fallback chain, plus the semantic cache and `auto` alias
+(ADR-020/021/022) — both non-streaming only, per ADR-021. Auth happens as a
+dependency (401 before the use case ever runs); allowlist/rate-limit/budget/
+retry/failover/cache/routing all live inside `ChatCompletionUseCase` so the
+whole decision chain stays unit testable against fakes (ADR-007).
 
-Streaming uses `prepare_stream`/`forward_stream` (docs/decisions.md ADR-018)
-rather than a single call: `prepare_stream` runs every check that can still
-produce a normal JSON error response (allowlist, rate limit, budget, and
-retry/failover up through the first chunk) *before* this handler returns a
+Streaming uses `prepare_stream`/`forward_stream` (ADR-018) rather than a
+single call: `prepare_stream` runs every check that can still produce a
+normal JSON error response *before* this handler returns a
 `StreamingResponse` — a stream that fails before its first byte looks exactly
-like a non-streaming rejection to the client, handled by the same
-`register_error_handlers` exception mapping. Only once `prepare_stream`
-succeeds is there a real streaming response to construct.
+like a non-streaming rejection, handled by the same `register_error_handlers`
+exception mapping.
 """
 
 from __future__ import annotations
@@ -61,8 +58,8 @@ def _observe_fallback(route: RouteDecision) -> None:
 
 def _observe_result(result: ChatCompletionResult) -> None:
     # Recorded here in api/, not application/, same convention as
-    # prism_fallback_total (docs/decisions.md ADR-021/ADR-022): the use
-    # case that makes these decisions stays free of metrics I/O (ADR-007).
+    # prism_fallback_total (ADR-021/ADR-022) — the use case stays free of
+    # metrics I/O (ADR-007).
     _observe_fallback(result.route)
     if result.cache_lookup_attempted:
         CACHE_LOOKUPS_TOTAL.labels(result=result.cache_status).inc()
