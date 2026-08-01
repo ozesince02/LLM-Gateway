@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Prism — Admin console{% endblock %}
+{% block content %}
+<div class="wrap" style="padding-top:30px; padding-bottom:60px;">
+  <div class="dash-top">
+    <h1>Admin console</h1>
+    <form method="post" action="/auth/logout" style="display:none;"></form>
+  </div>
+
+  <div class="dash-stats" style="grid-template-columns:repeat(3,1fr);">
+    <div class="sketch stat-card"><div class="lbl">Tenants</div><div class="val">{{ usage|length }}</div></div>
+    <div class="sketch stat-card"><div class="lbl">Cache hit rate (all tenants)</div><div class="val good">{{ "%.0f"|format(cache_stats.hit_rate * 100) }}%</div></div>
+    <div class="sketch stat-card"><div class="lbl">Total spend this month</div><div class="val">${{ "%.4f"|format(usage|sum(attribute="cost_usd")) }}</div></div>
+  </div>
+
+  <div class="sketch card" style="margin-bottom:20px;">
+    <h3>Usage by key</h3>
+    <table class="keys-tbl">
+      <tr><th>Key</th><th>Requests</th><th>Prompt tok</th><th>Completion tok</th><th>Cost (USD)</th><th>Cache hits</th></tr>
+      {% for row in usage %}
+      <tr>
+        <td class="mono">{{ row.virtual_key }}</td>
+        <td>{{ row.requests }}</td>
+        <td>{{ row.prompt_tokens }}</td>
+        <td>{{ row.completion_tokens }}</td>
+        <td>{{ "%.6f"|format(row.cost_usd) }}</td>
+        <td>{{ row.cache_hits }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+
+  <div class="sketch card">
+    <h3>Recent requests (all tenants)</h3>
+    <ul class="log-list">
+      {% for entry in logs %}
+      <li>
+        <span class="mono">{{ entry.virtual_key }}</span>
+        <span>{{ entry.requested_model }} &rarr; {{ entry.resolved_provider or "cache" }}</span>
+        <span class="tag {{ entry.status }}">{{ entry.status }}</span>
+        <span class="mono" style="color:var(--ink-soft)">{{ "%.0f"|format(entry.latency_ms) }}ms</span>
+      </li>
+      {% else %}
+      <li>No completed requests yet.</li>
+      {% endfor %}
+    </ul>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Prism — Admin{% endblock %}
+{% block content %}
+<div class="wrap auth-shell">
+  <h1>Admin console</h1>
+  <p class="sub">Enter the platform admin token (docs/decisions.md ADR-009).</p>
+  <div class="sketch auth-card">
+    {% if error == "invalid_token" %}
+      <div class="form-error">Invalid admin token.</div>
+    {% endif %}
+    <form method="post" action="/admin/login">
+      <div class="field">
+        <label for="token">Admin token</label>
+        <input type="password" id="token" name="token" required>
+      </div>
+      <button class="btn btn-primary" type="submit" style="width:100%; justify-content:center;">Enter console</button>
+    </form>
+  </div>
+  <p class="pricing-note" style="padding-bottom:0; margin-top:16px;">Scripts and curl can keep using <code>Authorization: Bearer &lt;admin_token&gt;</code> directly against <code>/admin/usage</code>, <code>/admin/logs</code>, <code>/admin/cache/stats</code> — this form is only for the browser console.</p>
+</div>
+{% endblock %}

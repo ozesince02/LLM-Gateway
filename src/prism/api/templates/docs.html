@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Prism — Docs{% endblock %}
+{% set active_page = "docs" %}
+{% block content %}
+<div class="wrap docs-shell">
+  <aside class="docs-side">
+    <h4>Get started</h4>
+    <ul>
+      <li><a class="active" href="#quickstart">Quickstart</a></li>
+      <li><a href="#auth">Authentication</a></li>
+    </ul>
+    <h4>Core concepts</h4>
+    <ul>
+      <li><a href="#aliases">Aliases &amp; routing</a></li>
+      <li><a href="#streaming">Streaming</a></li>
+      <li><a href="#cache">Semantic cache</a></li>
+      <li><a href="#limits">Budgets &amp; limits</a></li>
+    </ul>
+    <h4>Reference</h4>
+    <ul>
+      <li><a href="#errors">Errors</a></li>
+      <li><a href="#usage-api">Usage API</a></li>
+    </ul>
+  </aside>
+  <main class="docs-main">
+    <h1 id="quickstart">Quickstart</h1>
+    <p class="lead">Send your first request through Prism in under a minute — register for a key first if you haven't yet.</p>
+
+    <p>Every request goes to the same place, no matter which model answers it:</p>
+    <div class="codeblock">curl <span class="c3">http://localhost:8080/v1/chat/completions</span> \
+  -H <span class="c1">"Authorization: Bearer $PRISM_KEY"</span> \
+  -H <span class="c1">"Content-Type: application/json"</span> \
+  -d <span class="c2">'{"model": "fast", "messages": [{"role":"user","content":"hi"}]}'</span></div>
+
+    <div class="sketch callout">
+      <svg viewBox="0 0 24 24" style="color:var(--blue)"><use href="#i-info"/></svg>
+      <div>Swap <code>"fast"</code> for <code>"auto"</code> and Prism decides the tier for you, based on how hard the prompt actually is.</div>
+    </div>
+
+    <h2 id="auth" style="font-size:22px; margin-top:34px;">Authentication</h2>
+    <p>Every virtual key authenticates via a bearer token — the same key your dashboard shows you after registering.</p>
+
+    <h2 id="aliases" style="font-size:22px; margin-top:34px;">Aliases &amp; routing</h2>
+    <p><code>fast</code> and <code>smart</code> resolve to a primary model with an ordered fallback chain. <code>auto</code> classifies your prompt's difficulty first, then routes to one of the two.</p>
+
+    <h2 id="streaming" style="font-size:22px; margin-top:34px;">Streaming</h2>
+    <p>Pass <code>"stream": true</code> for a token-by-token SSE response, terminated with <code>data: [DONE]</code>.</p>
+
+    <h2 id="cache" style="font-size:22px; margin-top:34px;">Semantic cache</h2>
+    <p>Repeats — even paraphrased ones — can be served from cache at $0, scoped strictly to your own key.</p>
+
+    <h2 id="limits" style="font-size:22px; margin-top:34px;">Budgets &amp; limits</h2>
+    <p>Each key has a requests-per-minute limit and a monthly USD budget; both are enforced before a token is spent.</p>
+
+    <p id="errors" style="margin-top:34px;">Every response — cached or not — carries the same four headers so you can see exactly what happened:</p>
+    <table class="headers-tbl">
+      <tr><th>Header</th><th>Meaning</th></tr>
+      <tr><td><code>x-prism-provider</code></td><td>which model actually answered</td></tr>
+      <tr><td><code>x-prism-cache</code></td><td><code>hit</code> or <code>miss</code></td></tr>
+      <tr><td><code>x-prism-fallback</code></td><td><code>true</code> if a backup provider stepped in</td></tr>
+      <tr><td><code>x-prism-cost-usd</code></td><td>what this call cost, in dollars</td></tr>
+    </table>
+
+    <h2 id="usage-api" style="font-size:22px; margin-top:34px;">Usage API</h2>
+    <p>Your dashboard's Usage &amp; cost panel reads from the same accounting this API exposes — no separate source of truth.</p>
+  </main>
+</div>
+{% endblock %}

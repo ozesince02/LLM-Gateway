@@ -8,8 +8,14 @@ You may change admin route names, request shapes, or response shapes if you docu
 
 - `application caller`: A team's service calling the gateway with a virtual key. Never sees provider credentials.
 - `platform admin`: Operates the gateway — tenants, usage, logs, provider health.
+- `self-service tenant` (added in Milestone 5's UI expansion, `docs/decisions.md` ADR-026): a human
+  who registered an account through the dashboard. Owns one or more virtual keys directly, manages
+  them (create/rotate/disable), and views their own usage/logs/cache stats — distinct from
+  `platform admin`, who sees every tenant's data but doesn't hold any virtual key.
 
-For Must Have, admin APIs can be protected by a simple demo token. Key-management APIs are Good To Have.
+For Must Have, admin APIs can be protected by a simple demo token. Key-management APIs are Good To
+Have — Milestone 5 implements them as self-service (a tenant managing its own keys) rather than
+platform-admin-operated CRUD over arbitrary tenants.
 
 ## Core Resources
 
@@ -163,3 +169,43 @@ Expected behavior:
 Expected behavior:
 
 - Report per-provider status derived from recent traffic: error rate, latency, and whether the gateway currently considers it healthy.
+
+### 8. Accounts & Sessions (Milestone 5 UI expansion, `docs/decisions.md` ADR-026)
+
+Not part of the original Must Have contract — added when self-service key management was pulled
+forward from Milestone 6. Session-cookie authenticated (Starlette `SessionMiddleware`), separate
+from both the virtual-key bearer auth above and the admin static token.
+
+`POST /auth/register` — form body `{email, password}`. Creates an `Account`, generates and persists
+one starter `VirtualKey` (default tier: small budget, `fast`+`smart` allowlist, semantic cache
+enabled — matching the seeded `free-tier` shape), writes the new key into the gateway's in-memory
+key table so it's usable immediately, sets the session cookie, redirects to `/dashboard`.
+Duplicate email returns a 409-equivalent form error.
+
+`POST /auth/login` — form body `{email, password}`. Verifies the bcrypt hash, sets the session
+cookie, redirects to `/dashboard`. Wrong credentials return a generic rejection (does not
+distinguish "no such email" from "wrong password" — same enumeration-oracle avoidance as the
+data-plane's virtual-key auth).
+
+`POST /auth/logout` — clears the session, redirects to `/`.
+
+### 9. Dashboard (Milestone 5 UI expansion — self-service key management)
+
+All routes below require an authenticated account session (redirects to `/login` otherwise for HTML
+routes; 401 JSON for `/dashboard/refresh`). Every query is scoped to the signed-in account's own
+virtual keys — this is the tenant-facing equivalent of the admin APIs above, never showing another
+account's data.
+
+`GET /dashboard` — renders overview stats, the account's own keys table, recent requests, and cache
+hit rate, computed via the same `usage_summary`/`list_request_logs`/`cache_stats` queries the admin
+console uses, scoped to `virtual_key IN (this account's keys)` instead of "all tenants."
+
+`GET /dashboard/refresh` — the same data as JSON, for the page's own refresh button.
+
+`POST /dashboard/keys` — creates an additional virtual key under this account (same default tier as
+registration's first key).
+
+`POST /dashboard/keys/{virtual_key}/rotate` — issues a new key value, disables the old one. 404 if
+`virtual_key` isn't owned by the signed-in account.
+
+`POST /dashboard/keys/{virtual_key}/disable` — disables a key. Same ownership check as rotate.
